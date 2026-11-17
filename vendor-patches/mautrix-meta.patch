@@ -1,0 +1,45 @@
+diff --git a/pkg/connector/handlemeta.go b/pkg/connector/handlemeta.go
+index a84d135..8c99552 100644
+--- a/pkg/connector/handlemeta.go
++++ b/pkg/connector/handlemeta.go
+@@ -72,6 +72,9 @@ func init() {
+ 	})
+ }
+ 
++// TableHook, when set, receives every parsed LightSpeed table before the connector handles it.
++var TableHook func(ctx context.Context, login *bridgev2.UserLogin, tbl *table.LSTable)
++
+ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
+ 	log := m.UserLogin.Log
+ 
+@@ -278,6 +281,9 @@ func (m *MetaClient) syncGhost(ctx context.Context, info types.UserInfo) {
+ }
+ 
+ func (m *MetaClient) parseTable(ctx context.Context, tbl *table.LSTable) (innerQueue []bridgev2.RemoteEvent) {
++	if TableHook != nil {
++		TableHook(ctx, m.UserLogin, tbl)
++	}
+ 	for _, cutover := range tbl.LSCreateOpenToE2EEThreadLink {
+ 		if err := m.storeThreadCutover(ctx, cutover); err != nil {
+ 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to persist thread cutover mapping")
+diff --git a/pkg/msgconv/from-whatsapp.go b/pkg/msgconv/from-whatsapp.go
+index f7f1c47..16f82d2 100644
+--- a/pkg/msgconv/from-whatsapp.go
++++ b/pkg/msgconv/from-whatsapp.go
+@@ -362,11 +362,15 @@ func (mc *MessageConverter) convertWhatsAppDocument(ctx context.Context, documen
+ 	return
+ }
+ 
++// KeepOriginalVoiceFormat skips the ogg/opus conversion (used by the native macOS client,
++// whose AVPlayer plays the original AAC but not ogg).
++var KeepOriginalVoiceFormat bool
++
+ func (mc *MessageConverter) convertWhatsAppAudio(ctx context.Context, audio *waConsumerApplication.ConsumerApplication_AudioMessage) (converted, caption *bridgev2.ConvertedMessagePart, err error) {
+ 	// Treat all audio messages as voice messages, official clients don't set the flag for some reason
+ 	isVoiceMessage := true // audio.GetPTT()
+ 	metadata, converted, caption, err := convertWhatsAppAttachment[*waMediaTransport.AudioTransport](ctx, mc, audio, whatsmeow.MediaAudio, "audio", func(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string, error) {
+-		if isVoiceMessage && !strings.HasPrefix(mimeType, "audio/ogg") {
++		if isVoiceMessage && !KeepOriginalVoiceFormat && !strings.HasPrefix(mimeType, "audio/ogg") {
+ 			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{}, []string{"-c:a", "libopus"}, mimeType)
+ 			if err != nil {
+ 				return data, mimeType, fileName, fmt.Errorf("%w audio to ogg/opus: %w", bridgev2.ErrMediaConvertFailed, err)
