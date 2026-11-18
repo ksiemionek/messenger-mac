@@ -97,3 +97,127 @@ func (s *Store) KVSet(ctx context.Context, key, value string) {
 }
 
 // ---------- rooms ----------
+
+func (s *Store) CreateRoom(ctx context.Context, roomID id.RoomID, name, topic string, isDM bool, ts int64) error {
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO lm_room (room_id, name, topic, is_dm, created_ts) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (room_id) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE lm_room.name END,
+			archived=0`,
+		roomID, name, topic, isDM, ts)
+	return err
+}
+
+func (s *Store) DeleteRoom(ctx context.Context, roomID id.RoomID) error {
+	return s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		for _, q := range []string{
+			"DELETE FROM lm_room WHERE room_id=$1",
+			"DELETE FROM lm_member WHERE room_id=$1",
+			"DELETE FROM lm_event WHERE room_id=$1",
+			"DELETE FROM lm_receipt WHERE room_id=$1",
+		} {
+			if _, err := s.db.Exec(ctx, q, roomID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) RoomExists(ctx context.Context, roomID id.RoomID) bool {
+	var x int
+	err := s.db.QueryRow(ctx, "SELECT 1 FROM lm_room WHERE room_id=$1", roomID).Scan(&x)
+	return err == nil
+}
+
+func (s *Store) SetRoomField(ctx context.Context, roomID id.RoomID, field string, value any) error {
+	// field is always a compile-time constant from our own code
+	_, err := s.db.Exec(ctx, "UPDATE lm_room SET "+field+"=$2 WHERE room_id=$1", roomID, value)
+	return err
+}
+
+func (s *Store) SetMyRead(ctx context.Context, roomID id.RoomID, ts int64) error {
+	_, err := s.db.Exec(ctx, "UPDATE lm_room SET my_read_ts=MAX(my_read_ts, $2), marked_unread=0 WHERE room_id=$1", roomID, ts)
+	return err
+}
+
+// ---------- members & profiles ----------
+
+func (s *Store) SetMember(ctx context.Context, roomID id.RoomID, userID id.UserID, m *event.MemberEventContent) error {
+	membership := string(m.Membership)
+	if membership == "" {
+		membership = "join"
+	}
+	name, avatar := m.Displayname, string(m.AvatarURL)
+	if name == "" || avatar == "" {
+		pn, pa := s.GetProfile(ctx, userID)
+		if name == "" {
+			name = pn
+		}
+		if avatar == "" {
+			avatar = pa
+		}
+	}
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO lm_member (room_id, user_id, membership, displayname, avatar) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (room_id, user_id) DO UPDATE SET membership=excluded.membership,
+			displayname=excluded.displayname, avatar=excluded.avatar`,
+		roomID, userID, membership, name, avatar)
+	return err
+}
+
+func (s *Store) EnsureMember(ctx context.Context, roomID id.RoomID, userID id.UserID, membership string) error {
+	name, avatar := s.GetProfile(ctx, userID)
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO lm_member (room_id, user_id, membership, displayname, avatar) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (room_id, user_id) DO UPDATE SET membership=excluded.membership`,
+		roomID, userID, membership, name, avatar)
+	return err
+}
+
+func (s *Store) GetMembers(ctx context.Context, roomID id.RoomID) (map[id.UserID]*event.MemberEventContent, error) {
+	rows, err := s.db.Query(ctx, "SELECT user_id, membership, displayname, avatar FROM lm_member WHERE room_id=$1", roomID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[id.UserID]*event.MemberEventContent)
+	for rows.Next() {
+		var uid, membership, name, avatar string
+		if err = rows.Scan(&uid, &membership, &name, &avatar); err != nil {
+			return nil, err
+		}
+		out[id.UserID(uid)] = &event.MemberEventContent{
+			Membership:  event.Membership(membership),
+			Displayname: name,
+			AvatarURL:   id.ContentURIString(avatar),
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetProfile(ctx context.Context, userID id.UserID, name *string, avatar *string) error {
+	_, err := s.db.Exec(ctx, "INSERT INTO lm_profile (user_id) VALUES ($1) ON CONFLICT DO NOTHING", userID)
+	if err != nil {
+		return err
+	}
+	if name != nil {
+		_, err = s.db.Exec(ctx, "UPDATE lm_profile SET displayname=$2 WHERE user_id=$1", userID, *name)
+		if err == nil {
+			_, err = s.db.Exec(ctx, "UPDATE lm_member SET displayname=$2 WHERE user_id=$1", userID, *name)
+		}
+	}
+	if avatar != nil && err == nil {
+		_, err = s.db.Exec(ctx, "UPDATE lm_profile SET avatar=$2 WHERE user_id=$1", userID, *avatar)
+		if err == nil {
+			_, err = s.db.Exec(ctx, "UPDATE lm_member SET avatar=$2 WHERE user_id=$1", userID, *avatar)
+		}
+	}
+	return err
+}
+
+func (s *Store) GetProfile(ctx context.Context, userID id.UserID) (name, avatar string) {
+	_ = s.db.QueryRow(ctx, "SELECT displayname, avatar FROM lm_profile WHERE user_id=$1", userID).Scan(&name, &avatar)
+	return
+}
+
+// ---------- events ----------
