@@ -221,3 +221,174 @@ func (s *Store) GetProfile(ctx context.Context, userID id.UserID) (name, avatar 
 }
 
 // ---------- events ----------
+
+type StoredEvent struct {
+	Seq       int64
+	EventID   id.EventID
+	RoomID    id.RoomID
+	Sender    id.UserID
+	Type      string
+	StateKey  *string
+	Content   json.RawMessage
+	TS        int64
+	RelType   string
+	RelTarget id.EventID
+	Redacted  bool
+	Status    string
+	StatusMsg string
+}
+
+func relationOf(evtType event.Type, raw json.RawMessage) (relType string, target id.EventID) {
+	var c struct {
+		RelatesTo *struct {
+			RelType   string     `json:"rel_type"`
+			EventID   id.EventID `json:"event_id"`
+			InReplyTo *struct {
+				EventID id.EventID `json:"event_id"`
+			} `json:"m.in_reply_to"`
+		} `json:"m.relates_to"`
+		Redacts id.EventID `json:"redacts"`
+	}
+	_ = json.Unmarshal(raw, &c)
+	if evtType == event.EventRedaction {
+		return "m.redaction", c.Redacts
+	}
+	if c.RelatesTo != nil && (c.RelatesTo.RelType == "m.replace" || c.RelatesTo.RelType == "m.annotation") {
+		return c.RelatesTo.RelType, c.RelatesTo.EventID
+	}
+	return "", ""
+}
+
+func (s *Store) InsertEvent(ctx context.Context, evt *StoredEvent) (bool, error) {
+	if evt.Status == "" {
+		evt.Status = "sent"
+	}
+	res, err := s.db.Exec(ctx, `
+		INSERT INTO lm_event (event_id, room_id, sender, type, state_key, content, ts, rel_type, rel_target, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (event_id) DO NOTHING`,
+		evt.EventID, evt.RoomID, evt.Sender, evt.Type, evt.StateKey, string(evt.Content), evt.TS,
+		evt.RelType, evt.RelTarget, evt.Status)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return false, nil
+	}
+	if evt.RelType == "m.redaction" && evt.RelTarget != "" {
+		_, err = s.db.Exec(ctx, "UPDATE lm_event SET redacted=1 WHERE event_id=$1", evt.RelTarget)
+	}
+	return true, err
+}
+
+func (s *Store) SetEventStatus(ctx context.Context, eventID id.EventID, status, msg string) (id.RoomID, error) {
+	var roomID id.RoomID
+	err := s.db.QueryRow(ctx, "UPDATE lm_event SET status=$2, status_msg=$3 WHERE event_id=$1 RETURNING room_id", eventID, status, msg).Scan(&roomID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return roomID, err
+}
+
+const eventCols = "seq, event_id, room_id, sender, type, state_key, content, ts, rel_type, rel_target, redacted, status, status_msg"
+
+func scanEvent(row dbutil.Scannable) (*StoredEvent, error) {
+	var e StoredEvent
+	var content string
+	var stateKey sql.NullString
+	err := row.Scan(&e.Seq, &e.EventID, &e.RoomID, &e.Sender, &e.Type, &stateKey, &content, &e.TS, &e.RelType, &e.RelTarget, &e.Redacted, &e.Status, &e.StatusMsg)
+	if err != nil {
+		return nil, err
+	}
+	if stateKey.Valid {
+		e.StateKey = &stateKey.String
+	}
+	e.Content = json.RawMessage(content)
+	return &e, nil
+}
+
+func (s *Store) GetEvent(ctx context.Context, eventID id.EventID) (*StoredEvent, error) {
+	e, err := scanEvent(s.db.QueryRow(ctx, "SELECT "+eventCols+" FROM lm_event WHERE event_id=$1", eventID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return e, err
+}
+
+// TimelineEvents returns "primary" timeline events (messages/stickers, not relations), newest first.
+func (s *Store) TimelineEvents(ctx context.Context, roomID id.RoomID, beforeTS int64, beforeSeq int64, limit int) ([]*StoredEvent, error) {
+	q := "SELECT " + eventCols + ` FROM lm_event
+		WHERE room_id=$1 AND rel_type='' AND type IN ('m.room.message', 'm.sticker')
+		  AND (ts < $2 OR (ts = $2 AND seq < $3))
+		ORDER BY ts DESC, seq DESC LIMIT $4`
+	return s.queryEvents(ctx, q, roomID, beforeTS, beforeSeq, limit)
+}
+
+func (s *Store) RelatedEvents(ctx context.Context, targets []id.EventID) ([]*StoredEvent, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(targets))
+	ph := ""
+	for i, t := range targets {
+		args[i] = t
+		if i > 0 {
+			ph += ","
+		}
+		ph += "$" + itoa(i+1)
+	}
+	q := "SELECT " + eventCols + " FROM lm_event WHERE rel_target IN (" + ph + ") AND redacted=0 ORDER BY ts ASC, seq ASC"
+	return s.queryEvents(ctx, q, args...)
+}
+
+func (s *Store) queryEvents(ctx context.Context, q string, args ...any) ([]*StoredEvent, error) {
+	rows, err := s.db.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*StoredEvent
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ---------- receipts ----------
+
+func (s *Store) SetReceipt(ctx context.Context, roomID id.RoomID, userID id.UserID, eventID id.EventID, ts int64) error {
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO lm_receipt (room_id, user_id, event_id, ts) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (room_id, user_id) DO UPDATE SET event_id=excluded.event_id, ts=MAX(lm_receipt.ts, excluded.ts)`,
+		roomID, userID, eventID, ts)
+	return err
+}
+
+type Receipt struct {
+	UserID id.UserID `json:"user_id"`
+	TS     int64     `json:"ts"`
+}
+
+func (s *Store) GetReceipts(ctx context.Context, roomID id.RoomID) ([]Receipt, error) {
+	rows, err := s.db.Query(ctx, "SELECT user_id, ts FROM lm_receipt WHERE room_id=$1", roomID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Receipt
+	for rows.Next() {
+		var r Receipt
+		if err = rows.Scan(&r.UserID, &r.TS); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ---------- media ----------
