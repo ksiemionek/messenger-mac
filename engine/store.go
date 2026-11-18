@@ -392,3 +392,42 @@ func (s *Store) GetReceipts(ctx context.Context, roomID id.RoomID) ([]Receipt, e
 }
 
 // ---------- media ----------
+
+func (s *Store) PutMedia(ctx context.Context, mediaID, path, mime, name string, size int64) error {
+	_, err := s.db.Exec(ctx, "INSERT INTO lm_media (media_id, path, mime, name, size) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+		mediaID, path, mime, name, size)
+	return err
+}
+
+func (s *Store) GetMedia(ctx context.Context, mediaID string) (path, mime, name string, err error) {
+	err = s.db.QueryRow(ctx, "SELECT path, mime, name FROM lm_media WHERE media_id=$1", mediaID).Scan(&path, &mime, &name)
+	return
+}
+
+func nowMS() int64 { return time.Now().UnixMilli() }
+
+func itoa(i int) string {
+	return fmtInt(int64(i))
+}
+
+func fmtInt(i int64) string {
+	if i == 0 {
+		return "0"
+	}
+	neg := i < 0
+	if neg {
+		i = -i
+	}
+	var b [20]byte
+	p := len(b)
+	for i > 0 {
+		p--
+		b[p] = byte('0' + i%10)
+		i /= 10
+	}
+	if neg {
+		p--
+		b[p] = '-'
+	}
+	return string(b[p:])
+}
