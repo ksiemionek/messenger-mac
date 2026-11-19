@@ -1,0 +1,226 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog"
+	"go.mau.fi/util/random"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+)
+
+const serverName = "local"
+
+var (
+	meMXID  = id.UserID("@me:" + serverName)
+	botMXID = id.UserID("@bot:" + serverName)
+)
+
+// LocalMatrix replaces a Matrix homeserver: bridgev2 "sends" everything here and we
+// persist it in SQLite and push live updates to the UI.
+type LocalMatrix struct {
+	br       *bridgev2.Bridge
+	store    *Store
+	mediaDir string
+	hub      *Hub
+	log      zerolog.Logger
+
+	stateLock   sync.Mutex
+	bridgeState status.BridgeState
+}
+
+var (
+	_ bridgev2.MatrixConnector = (*LocalMatrix)(nil)
+	_ bridgev2.MatrixAPI       = (*Intent)(nil)
+)
+
+func (lm *LocalMatrix) Init(br *bridgev2.Bridge) { lm.br = br }
+func (lm *LocalMatrix) Start(ctx context.Context) error {
+	if err := os.MkdirAll(lm.mediaDir, 0o700); err != nil {
+		return err
+	}
+	if err := lm.store.Init(ctx); err != nil {
+		return err
+	}
+	return lm.store.InitThreads(ctx)
+}
+func (lm *LocalMatrix) PreStop() {}
+func (lm *LocalMatrix) Stop()    {}
+
+func (lm *LocalMatrix) GetCapabilities() *bridgev2.MatrixCapabilities {
+	return &bridgev2.MatrixCapabilities{AutoJoinInvites: true, BatchSending: true}
+}
+
+func (lm *LocalMatrix) ParseGhostMXID(userID id.UserID) (networkid.UserID, bool) {
+	local, server, err := userID.Parse()
+	if err != nil || server != serverName || !strings.HasPrefix(local, "fb_") {
+		return "", false
+	}
+	return networkid.UserID(strings.TrimPrefix(local, "fb_")), true
+}
+
+func (lm *LocalMatrix) FormatGhostMXID(userID networkid.UserID) id.UserID {
+	return id.NewUserID("fb_"+string(userID), serverName)
+}
+
+func (lm *LocalMatrix) GhostIntent(userID networkid.UserID) bridgev2.MatrixAPI {
+	return &Intent{lm: lm, mxid: lm.FormatGhostMXID(userID)}
+}
+
+func (lm *LocalMatrix) NewUserIntent(ctx context.Context, userID id.UserID, accessToken string) (bridgev2.MatrixAPI, string, error) {
+	if userID != meMXID {
+		return nil, "", fmt.Errorf("unknown local user %s", userID)
+	}
+	return &Intent{lm: lm, mxid: meMXID, doublePuppet: true}, accessToken, nil
+}
+
+func (lm *LocalMatrix) BotIntent() bridgev2.MatrixAPI {
+	return &Intent{lm: lm, mxid: botMXID}
+}
+
+func (lm *LocalMatrix) SendBridgeStatus(ctx context.Context, state *status.BridgeState) error {
+	lm.stateLock.Lock()
+	lm.bridgeState = *state
+	lm.stateLock.Unlock()
+	lm.log.Info().Str("state", string(state.StateEvent)).Str("error", string(state.Error)).Msg("Bridge state")
+	lm.hub.Emit("bridge_state", state)
+	return nil
+}
+
+func (lm *LocalMatrix) GetBridgeState() status.BridgeState {
+	lm.stateLock.Lock()
+	defer lm.stateLock.Unlock()
+	return lm.bridgeState
+}
+
+func (lm *LocalMatrix) SendMessageStatus(ctx context.Context, ms *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo) {
+	if info == nil || info.SourceEventID == "" {
+		return
+	}
+	st := "sent"
+	switch ms.Status {
+	case event.MessageStatusSuccess:
+		st = "sent"
+	case event.MessageStatusPending:
+		st = "sending"
+	default:
+		st = "failed"
+	}
+	msg := ms.Message
+	if msg == "" && ms.InternalError != nil {
+		msg = ms.InternalError.Error()
+	}
+	roomID, err := lm.store.SetEventStatus(ctx, info.SourceEventID, st, msg)
+	if err != nil {
+		lm.log.Err(err).Msg("Failed to update message status")
+		return
+	}
+	if roomID != "" {
+		lm.hub.Emit("message_status", map[string]any{"room_id": roomID, "event_id": info.SourceEventID, "status": st, "error": msg})
+	}
+}
+
+func (lm *LocalMatrix) GenerateContentURI(ctx context.Context, mediaID networkid.MediaID) (id.ContentURIString, error) {
+	return "", errors.New("direct media not supported")
+}
+
+func (lm *LocalMatrix) ParseContentURI(ctx context.Context, uri id.ContentURIString) (networkid.MediaID, error) {
+	return nil, errors.New("direct media not supported")
+}
+
+func (lm *LocalMatrix) GetPowerLevels(ctx context.Context, roomID id.RoomID) (*event.PowerLevelsEventContent, error) {
+	return &event.PowerLevelsEventContent{}, nil
+}
+
+func (lm *LocalMatrix) GetMembers(ctx context.Context, roomID id.RoomID) (map[id.UserID]*event.MemberEventContent, error) {
+	return lm.store.GetMembers(ctx, roomID)
+}
+
+func (lm *LocalMatrix) GetMemberInfo(ctx context.Context, roomID id.RoomID, userID id.UserID) (*event.MemberEventContent, error) {
+	members, err := lm.store.GetMembers(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	return members[userID], nil
+}
+
+func (lm *LocalMatrix) BatchSend(ctx context.Context, roomID id.RoomID, req *mautrix.ReqBeeperBatchSend, extras []*bridgev2.MatrixSendExtra) (*mautrix.RespBeeperBatchSend, error) {
+	resp := &mautrix.RespBeeperBatchSend{EventIDs: make([]id.EventID, len(req.Events))}
+	var maxTS int64
+	for i, evt := range req.Events {
+		if evt.ID == "" {
+			evt.ID = randomEventID()
+		}
+		resp.EventIDs[i] = evt.ID
+		raw, err := marshalContent(&evt.Content)
+		if err != nil {
+			return nil, err
+		}
+		relType, target := relationOf(evt.Type, raw)
+		_, err = lm.store.InsertEvent(ctx, &StoredEvent{
+			EventID: evt.ID, RoomID: roomID, Sender: evt.Sender, Type: evt.Type.Type,
+			Content: raw, TS: evt.Timestamp, RelType: relType, RelTarget: target,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if evt.Timestamp > maxTS {
+			maxTS = evt.Timestamp
+		}
+	}
+	if req.MarkReadBy == meMXID && maxTS > 0 {
+		_ = lm.store.SetMyRead(ctx, roomID, maxTS)
+	}
+	lm.hub.Emit("room_changed", map[string]any{"room_id": roomID, "backfill": true})
+	return resp, nil
+}
+
+func (lm *LocalMatrix) GenerateDeterministicRoomID(key networkid.PortalKey) id.RoomID {
+	return id.RoomID(fmt.Sprintf("!%s.%s:%s", key.ID, key.Receiver, serverName))
+}
+
+func (lm *LocalMatrix) GenerateDeterministicEventID(roomID id.RoomID, _ networkid.PortalKey, messageID networkid.MessageID, partID networkid.PartID) id.EventID {
+	h := sha256.New()
+	h.Write([]byte(roomID))
+	h.Write([]byte{0})
+	h.Write([]byte(messageID))
+	h.Write([]byte{0})
+	h.Write([]byte(partID))
+	return id.EventID("$" + base64.RawURLEncoding.EncodeToString(h.Sum(nil)) + ":" + serverName)
+}
+
+func (lm *LocalMatrix) GenerateReactionEventID(roomID id.RoomID, _ *database.Message, _ networkid.UserID, _ networkid.EmojiID) id.EventID {
+	return randomEventID()
+}
+
+func (lm *LocalMatrix) ServerName() string { return serverName }
+
+func randomEventID() id.EventID {
+	return id.EventID("$" + base64.RawURLEncoding.EncodeToString(random.Bytes(24)) + ":" + serverName)
+}
+
+func marshalContent(c *event.Content) (json.RawMessage, error) {
+	if c.VeryRaw != nil && c.Parsed == nil && c.Raw == nil {
+		return c.VeryRaw, nil
+	}
+	return json.Marshal(c)
+}
+
+// ---------- Intent ----------
