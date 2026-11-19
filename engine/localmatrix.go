@@ -224,3 +224,124 @@ func marshalContent(c *event.Content) (json.RawMessage, error) {
 }
 
 // ---------- Intent ----------
+
+type Intent struct {
+	lm           *LocalMatrix
+	mxid         id.UserID
+	doublePuppet bool
+}
+
+func (in *Intent) GetMXID() id.UserID   { return in.mxid }
+func (in *Intent) IsDoublePuppet() bool { return in.doublePuppet }
+
+func (in *Intent) SendMessage(ctx context.Context, roomID id.RoomID, eventType event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
+	ts := nowMS()
+	if extra != nil && !extra.Timestamp.IsZero() {
+		ts = extra.Timestamp.UnixMilli()
+	}
+	if msg, ok := content.Parsed.(*event.MessageEventContent); ok && eventType == event.EventMessage {
+		msg.AddPerMessageProfileFallback()
+	}
+	raw, err := marshalContent(content)
+	if err != nil {
+		return nil, err
+	}
+	evtID := randomEventID()
+	relType, target := relationOf(eventType, raw)
+	stored := &StoredEvent{
+		EventID: evtID, RoomID: roomID, Sender: in.mxid, Type: eventType.Type,
+		Content: raw, TS: ts, RelType: relType, RelTarget: target,
+	}
+	if _, err = in.lm.store.InsertEvent(ctx, stored); err != nil {
+		return nil, err
+	}
+	in.lm.onNewEvent(ctx, stored)
+	return &mautrix.RespSendEvent{EventID: evtID}, nil
+}
+
+func (lm *LocalMatrix) onNewEvent(ctx context.Context, e *StoredEvent) {
+	if e.Sender == meMXID && (e.Type == event.EventMessage.Type || e.Type == event.EventSticker.Type) {
+		// Own message from another device → everything before it is read.
+		_ = lm.store.SetMyRead(ctx, e.RoomID, e.TS)
+	}
+	payload := map[string]any{"room_id": e.RoomID, "event_id": e.EventID, "type": e.Type, "sender": e.Sender, "rel_type": e.RelType}
+	if e.RelType == "" && (e.Type == event.EventMessage.Type || e.Type == event.EventSticker.Type) && e.Sender != meMXID {
+		if room, err := lm.RoomSummary(ctx, e.RoomID); err == nil && room != nil {
+			payload["notify"] = room.MutedUntil < nowMS()
+			payload["room_name"] = room.Name
+			payload["is_dm"] = room.IsDM
+		}
+		name, _ := lm.store.GetProfile(ctx, e.Sender)
+		if nick := lm.store.RoomNicknames(ctx, e.RoomID)[e.Sender]; nick != "" {
+			name = nick
+		}
+		payload["sender_name"] = name
+		payload["preview"] = previewOf(e.Type, e.Content)
+	}
+	lm.hub.Emit("event", payload)
+}
+
+func (in *Intent) SendState(ctx context.Context, roomID id.RoomID, eventType event.Type, stateKey string, content *event.Content, ts time.Time) (*mautrix.RespSendEvent, error) {
+	if err := in.lm.applyState(ctx, roomID, eventType, stateKey, content); err != nil {
+		return nil, err
+	}
+	in.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID})
+	return &mautrix.RespSendEvent{EventID: randomEventID()}, nil
+}
+
+func (lm *LocalMatrix) applyState(ctx context.Context, roomID id.RoomID, eventType event.Type, stateKey string, content *event.Content) error {
+	if content.Parsed == nil && content.VeryRaw != nil {
+		_ = content.ParseRaw(eventType)
+	}
+	switch eventType {
+	case event.StateRoomName:
+		if c, ok := content.Parsed.(*event.RoomNameEventContent); ok {
+			return lm.store.SetRoomField(ctx, roomID, "name", c.Name)
+		}
+	case event.StateRoomAvatar:
+		if c, ok := content.Parsed.(*event.RoomAvatarEventContent); ok {
+			return lm.store.SetRoomField(ctx, roomID, "avatar", string(c.URL))
+		}
+	case event.StateTopic:
+		if c, ok := content.Parsed.(*event.TopicEventContent); ok {
+			return lm.store.SetRoomField(ctx, roomID, "topic", c.Topic)
+		}
+	case event.StateMember:
+		if c, ok := content.Parsed.(*event.MemberEventContent); ok {
+			return lm.store.SetMember(ctx, roomID, id.UserID(stateKey), c)
+		}
+	}
+	return nil
+}
+
+func (in *Intent) MarkRead(ctx context.Context, roomID id.RoomID, eventID id.EventID, ts time.Time) error {
+	tsMS := ts.UnixMilli()
+	if evt, _ := in.lm.store.GetEvent(ctx, eventID); evt != nil && evt.TS > tsMS {
+		tsMS = evt.TS
+	}
+	if tsMS <= 0 {
+		tsMS = nowMS()
+	}
+	if in.mxid == meMXID {
+		if err := in.lm.store.SetMyRead(ctx, roomID, tsMS); err != nil {
+			return err
+		}
+	} else if err := in.lm.store.SetReceipt(ctx, roomID, in.mxid, eventID, tsMS); err != nil {
+		return err
+	}
+	in.lm.hub.Emit("receipt", map[string]any{"room_id": roomID, "user_id": in.mxid, "ts": tsMS})
+	return nil
+}
+
+func (in *Intent) MarkUnread(ctx context.Context, roomID id.RoomID, unread bool) error {
+	err := in.lm.store.SetRoomField(ctx, roomID, "marked_unread", unread)
+	in.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID})
+	return err
+}
+
+func (in *Intent) MarkTyping(ctx context.Context, roomID id.RoomID, typingType bridgev2.TypingType, timeout time.Duration) error {
+	in.lm.hub.Emit("typing", map[string]any{"room_id": roomID, "user_id": in.mxid, "typing": timeout > 0, "timeout_ms": timeout.Milliseconds()})
+	return nil
+}
+
+// ---------- media ----------
