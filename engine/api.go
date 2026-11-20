@@ -1,0 +1,219 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"maunium.net/go/mautrix/bridgev2/status"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"go.mau.fi/mautrix-meta/pkg/connector"
+	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
+)
+
+func (e *Engine) router() http.Handler {
+	mux := http.NewServeMux()
+	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !e.checkToken(r) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			fn(w, r)
+		})
+	}
+	h("GET /api/status", e.handleStatus)
+	h("POST /api/login/cookies", e.handleLoginCookies)
+	h("POST /api/login/pin", e.handleLoginPIN)
+	h("POST /api/logout", e.handleLogout)
+	h("GET /api/rooms", e.handleRooms)
+	h("GET /api/rooms/{room}", e.handleRoom)
+	h("GET /api/rooms/{room}/messages", e.handleMessages)
+	h("GET /api/rooms/{room}/members", e.handleMembers)
+	h("GET /api/messages/{event}", e.handleMessage)
+	h("POST /api/rooms/{room}/send", e.handleSend)
+	h("POST /api/rooms/{room}/upload", e.handleUpload)
+	h("POST /api/rooms/{room}/react", e.handleReact)
+	h("POST /api/rooms/{room}/redact", e.handleRedact)
+	h("POST /api/rooms/{room}/edit", e.handleEdit)
+	h("POST /api/rooms/{room}/read", e.handleRead)
+	h("POST /api/rooms/{room}/unread", e.handleUnread)
+	h("POST /api/rooms/{room}/typing", e.handleTyping)
+	h("POST /api/rooms/{room}/mute", e.handleMute)
+	h("POST /api/rooms/{room}/backfill", e.handleBackfill)
+	h("POST /api/rooms/{room}/refetch", e.handleRefetch)
+	h("GET /api/rooms/{room}/settings", e.handleRoomSettings)
+	h("POST /api/rooms/{room}/theme", e.handleSetTheme)
+	h("POST /api/rooms/{room}/emoji", e.handleSetEmoji)
+	h("POST /api/rooms/{room}/nickname", e.handleSetNickname)
+	h("POST /api/rooms/{room}/rename", e.handleRename)
+	h("GET /api/rooms/{room}/media", e.handleRoomMedia)
+	h("GET /api/themes", e.handleThemes)
+	h("GET /api/ws", e.handleWS)
+	h("GET /media/{media}", e.handleMedia)
+	h("GET /theme-asset/{key}", e.handleThemeAsset)
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]any{"error": err.Error()})
+}
+
+func readJSON(r *http.Request, v any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
+}
+
+func roomParam(r *http.Request) id.RoomID { return id.RoomID(r.PathValue("room")) }
+
+// ---------- status & login ----------
+
+func (e *Engine) handleStatus(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	resp := map[string]any{
+		"logged_in":    false,
+		"bridge_state": e.lm.GetBridgeState(),
+		"user_agent":   useragent.UserAgent,
+	}
+	if ul := e.login(ctx); ul != nil {
+		resp["logged_in"] = true
+		ghostMXID := e.lm.FormatGhostMXID(nidUser(string(ul.ID)))
+		name, avatar := e.store.GetProfile(ctx, ghostMXID)
+		if name == "" {
+			name = ul.RemoteName
+		}
+		resp["user"] = map[string]any{"id": ul.ID, "name": name, "avatar": mediaURL(avatar), "mxid": ghostMXID}
+		resp["bridge_state"] = ul.BridgeState.GetPrev()
+		resp["session_ended"] = sessionEnded(ul)
+	}
+	e.loginLock.Lock()
+	resp["login_in_progress"] = e.loginProc != nil
+	e.loginLock.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// sessionEnded reports whether Facebook ended this login's session (e.g. the device was logged out remotely).
+func sessionEnded(ul *bridgev2.UserLogin) bool {
+	switch ul.BridgeState.GetPrev().StateEvent {
+	case status.StateBadCredentials, status.StateLoggedOut:
+		return true
+	}
+	return false
+}
+
+func (e *Engine) handleLoginCookies(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Cookies map[string]string `json:"cookies"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx := e.br.BackgroundCtx
+	e.loginLock.Lock()
+	defer e.loginLock.Unlock()
+	user, err := e.user(ctx)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if existing := user.GetDefaultLogin(); existing != nil && !sessionEnded(existing) {
+		writeJSON(w, http.StatusOK, map[string]any{"type": "complete", "already": true})
+		return
+	}
+	// a login whose session Facebook ended is logged into again in place, keeping chats and history
+	proc, err := e.conn.CreateLogin(ctx, user, connector.FlowIDFacebookCookies)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if _, err = proc.Start(ctx); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	step, err := proc.(bridgev2.LoginProcessCookies).SubmitCookies(ctx, req.Cookies)
+	e.finishLoginStep(w, proc, step, err)
+}
+
+func (e *Engine) handleLoginPIN(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PIN string `json:"pin"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	e.loginLock.Lock()
+	defer e.loginLock.Unlock()
+	proc, ok := e.loginProc.(bridgev2.LoginProcessUserInput)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("no login waiting for PIN"))
+		return
+	}
+	step, err := proc.SubmitUserInput(e.br.BackgroundCtx, map[string]string{"pin": req.PIN})
+	e.finishLoginStep(w, e.loginProc, step, err)
+}
+
+// must hold loginLock
+func (e *Engine) finishLoginStep(w http.ResponseWriter, proc bridgev2.LoginProcess, step *bridgev2.LoginStep, err error) {
+	if err != nil {
+		e.log.Err(err).Msg("Login step failed")
+		// keep the process if it is waiting for user input (e.g. wrong PIN)
+		if _, ok := proc.(bridgev2.LoginProcessUserInput); !ok || e.loginProc == nil {
+			e.loginProc = nil
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	switch step.Type {
+	case bridgev2.LoginStepTypeComplete:
+		e.loginProc = nil
+		ctx := e.br.BackgroundCtx
+		if user, err := e.user(ctx); err == nil && user.AccessToken == "" {
+			_ = user.LoginDoublePuppet(ctx, "local")
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"type": "complete"})
+	case bridgev2.LoginStepTypeUserInput:
+		e.loginProc = proc
+		writeJSON(w, http.StatusOK, map[string]any{"type": "pin", "step_id": step.StepID, "instructions": step.Instructions})
+	default:
+		e.loginProc = nil
+		writeJSON(w, http.StatusOK, map[string]any{"type": string(step.Type), "step": step})
+	}
+}
+
+func (e *Engine) handleLogout(w http.ResponseWriter, r *http.Request) {
+	ctx := e.br.BackgroundCtx
+	if ul := e.login(ctx); ul != nil {
+		ul.Logout(ctx)
+	}
+	for _, t := range []string{"lm_event", "lm_room", "lm_member", "lm_receipt", "lm_profile"} {
+		_, _ = e.store.db.Exec(ctx, "DELETE FROM "+t)
+	}
+	e.lm.hub.Emit("logged_out", nil)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// ---------- reading ----------
