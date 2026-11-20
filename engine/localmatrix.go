@@ -476,3 +476,135 @@ func moveFile(src, dst string) error {
 }
 
 // ---------- profile ----------
+
+func (in *Intent) SetDisplayName(ctx context.Context, name string) error {
+	err := in.lm.store.SetProfile(ctx, in.mxid, &name, nil)
+	in.lm.hub.Emit("profile", map[string]any{"user_id": in.mxid})
+	return err
+}
+
+func (in *Intent) SetAvatarURL(ctx context.Context, avatarURL id.ContentURIString) error {
+	a := string(avatarURL)
+	err := in.lm.store.SetProfile(ctx, in.mxid, nil, &a)
+	in.lm.hub.Emit("profile", map[string]any{"user_id": in.mxid})
+	return err
+}
+
+func (in *Intent) SetExtraProfileMeta(ctx context.Context, data any) error { return nil }
+
+func (in *Intent) SetProfile(ctx context.Context, data any) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	var p struct {
+		DisplayName *string `json:"displayname"`
+		AvatarURL   *string `json:"avatar_url"`
+	}
+	if err = json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	err = in.lm.store.SetProfile(ctx, in.mxid, p.DisplayName, p.AvatarURL)
+	in.lm.hub.Emit("profile", map[string]any{"user_id": in.mxid})
+	return err
+}
+
+// ---------- rooms ----------
+
+func (in *Intent) CreateRoom(ctx context.Context, req *mautrix.ReqCreateRoom) (id.RoomID, error) {
+	if t, _ := req.CreationContent["type"].(string); t == "m.space" {
+		// Spaces are a Matrix concept we don't show; hand back a dummy ID.
+		return id.RoomID("!space-" + base64.RawURLEncoding.EncodeToString(random.Bytes(12)) + ":" + serverName), nil
+	}
+	roomID := req.BeeperLocalRoomID
+	if roomID == "" {
+		roomID = req.MeowRoomID
+	}
+	if roomID == "" {
+		roomID = id.RoomID("!" + base64.RawURLEncoding.EncodeToString(random.Bytes(18)) + ":" + serverName)
+	}
+	ts := req.MeowCreateTS
+	if ts == 0 {
+		ts = nowMS()
+	}
+	if err := in.lm.store.CreateRoom(ctx, roomID, req.Name, req.Topic, req.IsDirect, ts); err != nil {
+		return "", err
+	}
+	for _, st := range req.InitialState {
+		stateKey := ""
+		if st.StateKey != nil {
+			stateKey = *st.StateKey
+		}
+		if err := in.lm.applyState(ctx, roomID, st.Type, stateKey, &st.Content); err != nil {
+			in.lm.log.Warn().Err(err).Str("type", st.Type.Type).Msg("Failed to apply initial state")
+		}
+	}
+	members := append([]id.UserID{in.mxid}, req.Invite...)
+	members = append(members, req.BeeperInitialMembers...)
+	for _, uid := range members {
+		if uid == botMXID {
+			continue
+		}
+		if err := in.lm.store.EnsureMember(ctx, roomID, uid, "join"); err != nil {
+			return "", err
+		}
+	}
+	in.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID, "created": true})
+	return roomID, nil
+}
+
+func (in *Intent) DeleteRoom(ctx context.Context, roomID id.RoomID, puppetsOnly bool) error {
+	err := in.lm.store.DeleteRoom(ctx, roomID)
+	in.lm.hub.Emit("room_deleted", map[string]any{"room_id": roomID})
+	return err
+}
+
+func (in *Intent) EnsureJoined(ctx context.Context, roomID id.RoomID, params ...bridgev2.EnsureJoinedParams) error {
+	if in.mxid == botMXID {
+		return nil
+	}
+	return in.lm.store.EnsureMember(ctx, roomID, in.mxid, "join")
+}
+
+func (in *Intent) EnsureInvited(ctx context.Context, roomID id.RoomID, userID id.UserID) error {
+	if userID == botMXID {
+		return nil
+	}
+	return in.lm.store.EnsureMember(ctx, roomID, userID, "join")
+}
+
+func (in *Intent) TagRoom(ctx context.Context, roomID id.RoomID, tag event.RoomTag, isTagged bool) error {
+	if tag == event.RoomTagLowPriority || tag == "m.archived" || tag == "com.beeper.archived" {
+		_ = in.lm.store.SetRoomField(ctx, roomID, "archived", isTagged)
+		in.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID})
+	}
+	return nil
+}
+
+func (in *Intent) MuteRoom(ctx context.Context, roomID id.RoomID, until time.Time) error {
+	var v int64
+	if !until.IsZero() && until.After(time.Now()) {
+		v = until.UnixMilli()
+	}
+	err := in.lm.store.SetRoomField(ctx, roomID, "muted_until", v)
+	in.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID})
+	return err
+}
+
+func (in *Intent) GetEvent(ctx context.Context, roomID id.RoomID, eventID id.EventID) (*event.Event, error) {
+	e, err := in.lm.store.GetEvent(ctx, eventID)
+	if err != nil {
+		return nil, err
+	} else if e == nil {
+		return nil, mautrix.MNotFound
+	}
+	evt := &event.Event{
+		ID: e.EventID, RoomID: e.RoomID, Sender: e.Sender, Type: event.Type{Type: e.Type, Class: event.MessageEventType},
+		Timestamp: e.TS, StateKey: e.StateKey,
+	}
+	if err = json.NewDecoder(bytes.NewReader(e.Content)).Decode(&evt.Content); err != nil {
+		return nil, err
+	}
+	_ = evt.Content.ParseRaw(evt.Type)
+	return evt, nil
+}
