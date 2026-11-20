@@ -345,3 +345,134 @@ func (in *Intent) MarkTyping(ctx context.Context, roomID id.RoomID, typingType b
 }
 
 // ---------- media ----------
+
+func mediaIDFromURI(uri id.ContentURIString) (string, error) {
+	parsed, err := uri.Parse()
+	if err != nil {
+		return "", err
+	}
+	if parsed.Homeserver != serverName {
+		return "", fmt.Errorf("unknown media server %s", parsed.Homeserver)
+	}
+	return parsed.FileID, nil
+}
+
+func (lm *LocalMatrix) mediaPath(ctx context.Context, uri id.ContentURIString) (string, error) {
+	mid, err := mediaIDFromURI(uri)
+	if err != nil {
+		return "", err
+	}
+	path, _, _, err := lm.store.GetMedia(ctx, mid)
+	return path, err
+}
+
+func (in *Intent) DownloadMedia(ctx context.Context, uri id.ContentURIString, file *event.EncryptedFileInfo) ([]byte, error) {
+	path, err := in.lm.mediaPath(ctx, uri)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
+func (in *Intent) DownloadMediaToFile(ctx context.Context, uri id.ContentURIString, file *event.EncryptedFileInfo, writable bool, callback func(*os.File) error) error {
+	path, err := in.lm.mediaPath(ctx, uri)
+	if err != nil {
+		return err
+	}
+	if writable {
+		tmp, err := os.CreateTemp("", "mx-dl-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
+		src, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(tmp, src)
+		src.Close()
+		if err != nil {
+			return err
+		}
+		if _, err = tmp.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return callback(tmp)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return callback(f)
+}
+
+func (lm *LocalMatrix) saveMedia(ctx context.Context, data []byte, fileName, mimeType string) (id.ContentURIString, error) {
+	mid := base64.RawURLEncoding.EncodeToString(random.Bytes(18))
+	path := filepath.Join(lm.mediaDir, mid)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", err
+	}
+	if err := lm.store.PutMedia(ctx, mid, path, mimeType, fileName, int64(len(data))); err != nil {
+		return "", err
+	}
+	return id.ContentURIString("mxc://" + serverName + "/" + mid), nil
+}
+
+func (in *Intent) UploadMedia(ctx context.Context, roomID id.RoomID, data []byte, fileName, mimeType string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	uri, err := in.lm.saveMedia(ctx, data, fileName, mimeType)
+	return uri, nil, err
+}
+
+func (in *Intent) UploadMediaStream(ctx context.Context, roomID id.RoomID, size int64, requireFile bool, cb bridgev2.FileStreamCallback) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	mid := base64.RawURLEncoding.EncodeToString(random.Bytes(18))
+	path := filepath.Join(in.lm.mediaDir, mid)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", nil, err
+	}
+	res, err := cb(f)
+	f.Close()
+	if err != nil {
+		_ = os.Remove(path)
+		return "", nil, err
+	}
+	if res.ReplacementFile != "" {
+		_ = os.Remove(path)
+		if err = moveFile(res.ReplacementFile, path); err != nil {
+			return "", nil, err
+		}
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if err = in.lm.store.PutMedia(ctx, mid, path, res.MimeType, res.FileName, st.Size()); err != nil {
+		return "", nil, err
+	}
+	return id.ContentURIString("mxc://" + serverName + "/" + mid), nil, nil
+}
+
+func moveFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err = io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	_ = os.Remove(src)
+	return out.Close()
+}
+
+// ---------- profile ----------
