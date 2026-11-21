@@ -445,3 +445,112 @@ func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"event_id": evtID})
 }
+
+func (e *Engine) handleReact(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EventID id.EventID `json:"event_id"`
+		Key     string     `json:"key"`
+	}
+	if err := readJSON(r, &req); err != nil || req.EventID == "" || req.Key == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
+		return
+	}
+	ctx := r.Context()
+	roomID := roomParam(r)
+	// Messenger allows one reaction per person: toggle off if same, replace otherwise.
+	related, _ := e.store.RelatedEvents(ctx, []id.EventID{req.EventID})
+	for _, rel := range related {
+		if rel.RelType == "m.annotation" && rel.Sender == meMXID {
+			var c event.ReactionEventContent
+			_ = json.Unmarshal(rel.Content, &c)
+			if c.RelatesTo.Key == req.Key {
+				_, err := e.queueOwnEvent(ctx, roomID, event.EventRedaction, &event.Content{Parsed: &event.RedactionEventContent{Redacts: rel.EventID}}, rel.EventID)
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, err)
+				} else {
+					writeJSON(w, http.StatusOK, map[string]any{"removed": true})
+				}
+				return
+			}
+		}
+	}
+	content := &event.ReactionEventContent{RelatesTo: event.RelatesTo{Type: event.RelAnnotation, EventID: req.EventID, Key: req.Key}}
+	evtID, err := e.queueOwnEvent(ctx, roomID, event.EventReaction, &event.Content{Parsed: content}, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	// Hide the previous own reaction locally (the bridge replaces it on Messenger's side).
+	for _, rel := range related {
+		if rel.RelType == "m.annotation" && rel.Sender == meMXID {
+			_, _ = e.store.db.Exec(ctx, "UPDATE lm_event SET redacted=1 WHERE event_id=$1", rel.EventID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"event_id": evtID})
+}
+
+func (e *Engine) handleRedact(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EventID id.EventID `json:"event_id"`
+	}
+	if err := readJSON(r, &req); err != nil || req.EventID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
+		return
+	}
+	_, err := e.queueOwnEvent(r.Context(), roomParam(r), event.EventRedaction, &event.Content{Parsed: &event.RedactionEventContent{Redacts: req.EventID}}, req.EventID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (e *Engine) handleEdit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EventID id.EventID `json:"event_id"`
+		Text    string     `json:"text"`
+	}
+	if err := readJSON(r, &req); err != nil || req.EventID == "" || strings.TrimSpace(req.Text) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
+		return
+	}
+	msg := &event.MessageEventContent{MsgType: event.MsgText, Body: req.Text}
+	msg.SetEdit(req.EventID)
+	_, err := e.queueOwnEvent(r.Context(), roomParam(r), event.EventMessage, &event.Content{Parsed: msg}, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (e *Engine) handleRead(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	roomID := roomParam(r)
+	room, err := e.lm.RoomSummary(ctx, roomID)
+	if err != nil || room == nil {
+		writeErr(w, http.StatusNotFound, errors.New("room not found"))
+		return
+	}
+	evts, _ := e.store.TimelineEvents(ctx, roomID, 1<<62, 1<<62, 1)
+	if len(evts) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	last := evts[0]
+	needRemote := last.TS > room.MyReadTS || room.MarkedUnread
+	_ = e.store.SetMyRead(ctx, roomID, last.TS)
+	e.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID})
+	if needRemote && last.Sender != meMXID {
+		rc := &event.Event{
+			Sender: meMXID,
+			Type:   event.EphemeralEventReceipt,
+			RoomID: roomID,
+			Content: event.Content{Parsed: &event.ReceiptEventContent{
+				last.EventID: {event.ReceiptTypeRead: {meMXID: {Timestamp: time.Now()}}},
+			}},
+		}
+		go e.br.QueueMatrixEvent(e.br.BackgroundCtx, rc)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
