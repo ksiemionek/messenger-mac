@@ -181,3 +181,98 @@ func stripReplyFallback(body string) string {
 	}
 	return strings.Join(lines[i:], "\n")
 }
+
+func isGIF(c *event.MessageEventContent, raw json.RawMessage) bool {
+	if c.Info != nil && c.Info.MimeType == "image/gif" {
+		return true
+	}
+	var extra struct {
+		Info struct {
+			Gif  bool `json:"fi.mau.gif"`
+			Loop bool `json:"fi.mau.loop"`
+		} `json:"info"`
+		Gif bool `json:"fi.mau.gif"`
+	}
+	_ = json.Unmarshal(raw, &extra)
+	return extra.Gif || extra.Info.Gif || extra.Info.Loop
+}
+
+func mediaURL(mxc string) string {
+	if mxc == "" {
+		return ""
+	}
+	mid, err := mediaIDFromURI(id.ContentURIString(mxc))
+	if err != nil {
+		return ""
+	}
+	return "/media/" + mid
+}
+
+// ---------- messages ----------
+
+type Media struct {
+	URL      string `json:"url"`
+	Thumb    string `json:"thumb,omitempty"`
+	Mime     string `json:"mime,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Size     int    `json:"size,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+	Duration int    `json:"duration_ms,omitempty"`
+	GIF      bool   `json:"gif,omitempty"`
+}
+
+type ReplyPreview struct {
+	EventID    id.EventID `json:"event_id"`
+	SenderName string     `json:"sender_name"`
+	FromMe     bool       `json:"from_me"`
+	Preview    string     `json:"preview"`
+	Deleted    bool       `json:"deleted"`
+}
+
+type Reaction struct {
+	Key       string     `json:"key"`
+	Count     int        `json:"count"`
+	Senders   []string   `json:"senders"`
+	Mine      bool       `json:"mine"`
+	MyEventID id.EventID `json:"my_event_id,omitempty"`
+}
+
+type LinkPreview struct {
+	URL         string `json:"url"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Image       string `json:"image,omitempty"`
+}
+
+type Message struct {
+	EventID      id.EventID     `json:"event_id"`
+	Seq          int64          `json:"seq"`
+	TS           int64          `json:"ts"`
+	Sender       id.UserID      `json:"sender"`
+	SenderName   string         `json:"sender_name"`
+	SenderAvatar string         `json:"sender_avatar"`
+	FromMe       bool           `json:"from_me"`
+	Kind         string         `json:"kind"`
+	Body         string         `json:"body"`
+	Media        *Media         `json:"media,omitempty"`
+	Location     string         `json:"location,omitempty"`
+	ReplyTo      *ReplyPreview  `json:"reply_to,omitempty"`
+	Reactions    []*Reaction    `json:"reactions,omitempty"`
+	Links        []*LinkPreview `json:"links,omitempty"`
+	Edited       bool           `json:"edited"`
+	Deleted      bool           `json:"deleted"`
+	Status       string         `json:"status"`
+	Error        string         `json:"error,omitempty"`
+}
+
+type msgContent struct {
+	event.MessageEventContent
+	BeeperLinkPreviews []struct {
+		MatchedURL   string `json:"matched_url"`
+		CanonicalURL string `json:"og:url"`
+		Title        string `json:"og:title"`
+		Description  string `json:"og:description"`
+		ImageURL     string `json:"og:image"`
+	} `json:"com.beeper.linkpreviews"`
+}
