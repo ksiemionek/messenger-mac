@@ -217,3 +217,112 @@ func (e *Engine) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- reading ----------
+
+func (e *Engine) handleRooms(w http.ResponseWriter, r *http.Request) {
+	rooms, err := e.lm.Rooms(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": rooms})
+}
+
+func (e *Engine) handleRoom(w http.ResponseWriter, r *http.Request) {
+	room, err := e.lm.RoomSummary(r.Context(), roomParam(r))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+	} else if room == nil {
+		writeErr(w, http.StatusNotFound, errors.New("room not found"))
+	} else {
+		writeJSON(w, http.StatusOK, room)
+	}
+}
+
+func (e *Engine) handleMessages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	beforeTS, _ := strconv.ParseInt(q.Get("before_ts"), 10, 64)
+	beforeSeq, _ := strconv.ParseInt(q.Get("before_seq"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	ctx := r.Context()
+	roomID := roomParam(r)
+	msgs, err := e.lm.Messages(ctx, roomID, beforeTS, beforeSeq, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	receipts, _ := e.store.GetReceipts(ctx, roomID)
+	type rcpt struct {
+		Receipt
+		Name   string `json:"name"`
+		Avatar string `json:"avatar"`
+	}
+	outR := make([]rcpt, 0, len(receipts))
+	nicks := e.store.RoomNicknames(ctx, roomID)
+	for _, rc := range receipts {
+		n, a := e.store.GetProfile(ctx, rc.UserID)
+		if nick := nicks[rc.UserID]; nick != "" {
+			n = nick
+		}
+		outR = append(outR, rcpt{rc, n, mediaURL(a)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs, "receipts": outR, "has_more_local": len(msgs) == limit})
+}
+
+func (e *Engine) handleMessage(w http.ResponseWriter, r *http.Request) {
+	m, err := e.lm.Message(r.Context(), id.EventID(r.PathValue("event")))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+	} else if m == nil {
+		writeErr(w, http.StatusNotFound, errors.New("not found"))
+	} else {
+		writeJSON(w, http.StatusOK, m)
+	}
+}
+
+func (e *Engine) handleMembers(w http.ResponseWriter, r *http.Request) {
+	members, err := e.store.GetMembers(r.Context(), roomParam(r))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	type mem struct {
+		UserID   id.UserID `json:"user_id"`
+		Name     string    `json:"name"`
+		Avatar   string    `json:"avatar"`
+		Nickname string    `json:"nickname,omitempty"`
+	}
+	nicks := e.store.RoomNicknames(r.Context(), roomParam(r))
+	out := []mem{}
+	for uid, m := range members {
+		if uid == botMXID || m.Membership != event.MembershipJoin {
+			continue
+		}
+		out = append(out, mem{uid, m.Displayname, mediaURL(string(m.AvatarURL)), nicks[uid]})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"members": out})
+}
+
+func (e *Engine) handleMedia(w http.ResponseWriter, r *http.Request) {
+	path, mimeType, name, err := e.store.GetMedia(r.Context(), r.PathValue("media"))
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	if mimeType != "" {
+		w.Header().Set("Content-Type", mimeType)
+	}
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	http.ServeContent(w, r, name, st.ModTime(), f)
+}
+
+// ---------- sending ----------
