@@ -554,3 +554,60 @@ func (e *Engine) handleRead(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
+
+func (e *Engine) handleUnread(w http.ResponseWriter, r *http.Request) {
+	err := e.store.SetRoomField(r.Context(), roomParam(r), "marked_unread", true)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	e.lm.hub.Emit("room_changed", map[string]any{"room_id": roomParam(r)})
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (e *Engine) handleTyping(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Typing bool `json:"typing"`
+	}
+	_ = readJSON(r, &req)
+	users := []id.UserID{}
+	if req.Typing {
+		users = append(users, meMXID)
+	}
+	evt := &event.Event{
+		Sender: meMXID, Type: event.EphemeralEventTyping, RoomID: roomParam(r),
+		Content: event.Content{Parsed: &event.TypingEventContent{UserIDs: users}},
+	}
+	go e.br.QueueMatrixEvent(e.br.BackgroundCtx, evt)
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (e *Engine) handleMute(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Muted   bool `json:"muted"`
+		Minutes int  `json:"minutes"`
+	}
+	_ = readJSON(r, &req)
+	var until, remote int64
+	if req.Muted {
+		until = time.Now().AddDate(50, 0, 0).UnixMilli()
+		remote = -1
+		if req.Minutes > 0 {
+			until = time.Now().Add(time.Duration(req.Minutes) * time.Minute).UnixMilli()
+			remote = until
+		}
+	}
+	if err := e.store.SetRoomField(r.Context(), roomParam(r), "muted_until", until); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	go func(roomID id.RoomID) {
+		ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 30*time.Second)
+		defer cancel()
+		if err := e.setMuteRemote(ctx, roomID, remote); err != nil {
+			e.log.Warn().Err(err).Msg("Failed to sync mute setting")
+		}
+	}(roomParam(r))
+	e.lm.hub.Emit("room_changed", map[string]any{"room_id": roomParam(r)})
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
