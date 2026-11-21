@@ -276,3 +276,214 @@ type msgContent struct {
 		ImageURL     string `json:"og:image"`
 	} `json:"com.beeper.linkpreviews"`
 }
+
+type profileCache struct {
+	lm    *LocalMatrix
+	names map[id.UserID][2]string
+	nicks map[id.UserID]string
+}
+
+func (lm *LocalMatrix) newProfileCache(ctx context.Context, roomID id.RoomID) *profileCache {
+	return &profileCache{lm: lm, names: make(map[id.UserID][2]string), nicks: lm.store.RoomNicknames(ctx, roomID)}
+}
+
+func (pc *profileCache) get(ctx context.Context, uid id.UserID) (string, string) {
+	if v, ok := pc.names[uid]; ok {
+		return v[0], v[1]
+	}
+	n, a := pc.lm.store.GetProfile(ctx, uid)
+	if nick := pc.nicks[uid]; nick != "" && uid != meMXID {
+		n = nick
+	}
+	if uid == meMXID && n == "" {
+		n = "Ty"
+	}
+	pc.names[uid] = [2]string{n, mediaURL(a)}
+	return pc.names[uid][0], pc.names[uid][1]
+}
+
+func (lm *LocalMatrix) Messages(ctx context.Context, roomID id.RoomID, beforeTS, beforeSeq int64, limit int) ([]*Message, error) {
+	if beforeTS <= 0 {
+		beforeTS = 1 << 62
+		beforeSeq = 1 << 62
+	}
+	evts, err := lm.store.TimelineEvents(ctx, roomID, beforeTS, beforeSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]id.EventID, len(evts))
+	for i, e := range evts {
+		ids[i] = e.EventID
+	}
+	related, err := lm.store.RelatedEvents(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byTarget := make(map[id.EventID][]*StoredEvent)
+	for _, r := range related {
+		byTarget[r.RelTarget] = append(byTarget[r.RelTarget], r)
+	}
+	pc := lm.newProfileCache(ctx, roomID)
+	out := make([]*Message, 0, len(evts))
+	// return oldest → newest
+	for i := len(evts) - 1; i >= 0; i-- {
+		out = append(out, lm.cook(ctx, evts[i], byTarget[evts[i].EventID], pc))
+	}
+	return out, nil
+}
+
+func (lm *LocalMatrix) Message(ctx context.Context, eventID id.EventID) (*Message, error) {
+	e, err := lm.store.GetEvent(ctx, eventID)
+	if err != nil || e == nil {
+		return nil, err
+	}
+	for i := 0; i < 3 && e.RelType != "" && e.RelTarget != ""; i++ {
+		if e, err = lm.store.GetEvent(ctx, e.RelTarget); err != nil || e == nil {
+			return nil, err
+		}
+	}
+	related, err := lm.store.RelatedEvents(ctx, []id.EventID{e.EventID})
+	if err != nil {
+		return nil, err
+	}
+	return lm.cook(ctx, e, related, lm.newProfileCache(ctx, e.RoomID)), nil
+}
+
+func (lm *LocalMatrix) cook(ctx context.Context, e *StoredEvent, related []*StoredEvent, pc *profileCache) *Message {
+	m := &Message{
+		EventID: e.EventID, Seq: e.Seq, TS: e.TS, Sender: e.Sender, FromMe: e.Sender == meMXID,
+		Status: e.Status, Error: e.StatusMsg,
+	}
+	m.SenderName, m.SenderAvatar = pc.get(ctx, e.Sender)
+	if e.Redacted {
+		m.Deleted = true
+		m.Kind = "deleted"
+		return m
+	}
+	content := e.Content
+	reactions := make(map[string]*Reaction)
+	var order []string
+	for _, r := range related {
+		switch r.RelType {
+		case "m.replace":
+			if r.Sender != e.Sender {
+				continue
+			}
+			var c struct {
+				NewContent json.RawMessage `json:"m.new_content"`
+			}
+			if json.Unmarshal(r.Content, &c) == nil && c.NewContent != nil {
+				content = c.NewContent
+				m.Edited = true
+			}
+		case "m.annotation":
+			var c event.ReactionEventContent
+			if json.Unmarshal(r.Content, &c) != nil {
+				continue
+			}
+			key := c.RelatesTo.Key
+			re, ok := reactions[key]
+			if !ok {
+				re = &Reaction{Key: key}
+				reactions[key] = re
+				order = append(order, key)
+			}
+			re.Count++
+			name, _ := pc.get(ctx, r.Sender)
+			re.Senders = append(re.Senders, name)
+			if r.Sender == meMXID {
+				re.Mine = true
+				re.MyEventID = r.EventID
+			}
+		}
+	}
+	for _, k := range order {
+		m.Reactions = append(m.Reactions, reactions[k])
+	}
+
+	var c msgContent
+	_ = json.Unmarshal(content, &c)
+	// m.new_content doesn't carry the reply relation; take it from the original
+	var orig event.MessageEventContent
+	_ = json.Unmarshal(e.Content, &orig)
+	if orig.RelatesTo != nil && orig.RelatesTo.InReplyTo != nil {
+		m.ReplyTo = lm.replyPreview(ctx, orig.RelatesTo.InReplyTo.EventID, pc)
+	}
+	body := c.Body
+	if m.ReplyTo != nil {
+		body = stripReplyFallback(body)
+	}
+	m.Body = body
+	if e.Type == event.EventSticker.Type {
+		m.Kind = "sticker"
+		m.Media = mediaOf(&c.MessageEventContent, content)
+		m.Body = ""
+		return m
+	}
+	switch c.MsgType {
+	case event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
+		m.Kind = strings.TrimPrefix(string(c.MsgType), "m.")
+		m.Media = mediaOf(&c.MessageEventContent, content)
+		// Body is the filename unless there's a separate caption
+		if c.FileName != "" && c.FileName != c.Body {
+			m.Body = c.Body
+		} else {
+			m.Body = ""
+		}
+	case event.MsgLocation:
+		m.Kind = "location"
+		m.Location = c.GeoURI
+	case event.MsgNotice:
+		m.Kind = "notice"
+	case event.MsgEmote:
+		m.Kind = "emote"
+	default:
+		m.Kind = "text"
+	}
+	for _, lp := range c.BeeperLinkPreviews {
+		u := lp.CanonicalURL
+		if u == "" {
+			u = lp.MatchedURL
+		}
+		m.Links = append(m.Links, &LinkPreview{URL: u, Title: lp.Title, Description: lp.Description, Image: mediaURL(lp.ImageURL)})
+	}
+	return m
+}
+
+func mediaOf(c *event.MessageEventContent, raw json.RawMessage) *Media {
+	uri := c.URL
+	if uri == "" && c.File != nil {
+		uri = c.File.URL
+	}
+	md := &Media{URL: mediaURL(string(uri)), Name: c.FileName, GIF: isGIF(c, raw)}
+	if md.Name == "" {
+		md.Name = c.Body
+	}
+	if c.Info != nil {
+		md.Mime = c.Info.MimeType
+		md.Size = c.Info.Size
+		md.Width = c.Info.Width
+		md.Height = c.Info.Height
+		md.Duration = c.Info.Duration
+		if c.Info.ThumbnailURL != "" {
+			md.Thumb = mediaURL(string(c.Info.ThumbnailURL))
+		}
+	}
+	return md
+}
+
+func (lm *LocalMatrix) replyPreview(ctx context.Context, target id.EventID, pc *profileCache) *ReplyPreview {
+	t, err := lm.store.GetEvent(ctx, target)
+	if err != nil || t == nil {
+		return &ReplyPreview{EventID: target, Preview: "Oryginalna wiadomość niedostępna"}
+	}
+	rp := &ReplyPreview{EventID: target, FromMe: t.Sender == meMXID}
+	rp.SenderName, _ = pc.get(ctx, t.Sender)
+	if t.Redacted {
+		rp.Deleted = true
+		rp.Preview = "Wiadomość została usunięta"
+	} else {
+		rp.Preview = lm.latestPreview(ctx, t)
+	}
+	return rp
+}
