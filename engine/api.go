@@ -326,3 +326,122 @@ func (e *Engine) handleMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- sending ----------
+
+func (e *Engine) queueOwnEvent(ctx context.Context, roomID id.RoomID, evtType event.Type, content *event.Content, redacts id.EventID) (id.EventID, error) {
+	if e.login(ctx) == nil {
+		return "", errors.New("not logged in")
+	}
+	evt := &event.Event{
+		ID: randomEventID(), RoomID: roomID, Sender: meMXID, Type: evtType,
+		Timestamp: nowMS(), Content: *content, Redacts: redacts,
+	}
+	raw, err := marshalContent(content)
+	if err != nil {
+		return "", err
+	}
+	relType, target := relationOf(evtType, raw)
+	stored := &StoredEvent{
+		EventID: evt.ID, RoomID: roomID, Sender: meMXID, Type: evtType.Type,
+		Content: raw, TS: evt.Timestamp, RelType: relType, RelTarget: target, Status: "sending",
+	}
+	if _, err = e.store.InsertEvent(ctx, stored); err != nil {
+		return "", err
+	}
+	e.lm.onNewEvent(ctx, stored)
+	go func() {
+		res := e.br.QueueMatrixEvent(e.br.BackgroundCtx, evt)
+		if !res.Success && !res.Queued && !res.Ignored {
+			msg := "failed to send"
+			if res.Error != nil {
+				msg = res.Error.Error()
+			}
+			if roomID, _ := e.store.SetEventStatus(e.br.BackgroundCtx, evt.ID, "failed", msg); roomID != "" {
+				e.lm.hub.Emit("message_status", map[string]any{"room_id": roomID, "event_id": evt.ID, "status": "failed", "error": msg})
+			}
+		}
+	}()
+	return evt.ID, nil
+}
+
+func (e *Engine) handleSend(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text    string     `json:"text"`
+		ReplyTo id.EventID `json:"reply_to"`
+	}
+	if err := readJSON(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("empty message"))
+		return
+	}
+	msg := &event.MessageEventContent{MsgType: event.MsgText, Body: req.Text}
+	if req.ReplyTo != "" {
+		msg.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: req.ReplyTo}}
+	}
+	evtID, err := e.queueOwnEvent(r.Context(), roomParam(r), event.EventMessage, &event.Content{Parsed: msg}, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"event_id": evtID})
+}
+
+func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 100<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	name := filepath.Base(hdr.Filename)
+	mimeType := hdr.Header.Get("Content-Type")
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		if t := mime.TypeByExtension(strings.ToLower(filepath.Ext(name))); t != "" {
+			mimeType = t
+		} else {
+			mimeType = http.DetectContentType(data)
+		}
+	}
+	mimeType = strings.SplitN(mimeType, ";", 2)[0]
+	uri, err := e.lm.saveMedia(r.Context(), data, name, mimeType)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	msg := &event.MessageEventContent{
+		Body: name, FileName: name, URL: uri,
+		Info: &event.FileInfo{MimeType: mimeType, Size: len(data)},
+	}
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		msg.MsgType = event.MsgImage
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+			msg.Info.Width, msg.Info.Height = cfg.Width, cfg.Height
+		}
+	case strings.HasPrefix(mimeType, "video/"):
+		msg.MsgType = event.MsgVideo
+	case strings.HasPrefix(mimeType, "audio/"):
+		msg.MsgType = event.MsgAudio
+	default:
+		msg.MsgType = event.MsgFile
+	}
+	if caption := strings.TrimSpace(r.FormValue("caption")); caption != "" {
+		msg.Body = caption
+	}
+	if replyTo := r.FormValue("reply_to"); replyTo != "" {
+		msg.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: id.EventID(replyTo)}}
+	}
+	evtID, err := e.queueOwnEvent(r.Context(), roomParam(r), event.EventMessage, &event.Content{Parsed: msg}, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"event_id": evtID})
+}
