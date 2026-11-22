@@ -1,0 +1,67 @@
+#!/bin/bash
+# Builds Messenger.app (SwiftUI UI + Go engine) and optionally installs it.
+set -euo pipefail
+cd "$(dirname "$0")"
+ROOT=$(pwd)
+OUT="$ROOT/build"
+APP="$OUT/Messenger.app"
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+
+echo "→ engine"
+(cd engine && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o "$OUT/messenger-engine" .)
+
+echo "→ app"
+(cd app && swift build -c release --arch arm64)
+BIN="$(cd app && swift build -c release --arch arm64 --show-bin-path)/Messenger"
+
+echo "→ bundle"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/Messenger"
+cp "$OUT/messenger-engine" "$APP/Contents/MacOS/messenger-engine"
+if [ ! -f "$OUT/icon.icns" ] || [ "$ROOT/assets/icon.svg" -nt "$OUT/icon.icns" ]; then
+  swift "$ROOT/assets/render-icon.swift" "$ROOT/assets/icon.svg" "$OUT/icon.png"
+  rm -rf "$OUT/icon.iconset" && mkdir "$OUT/icon.iconset"
+  for s in 16 32 128 256 512; do
+    sips -z $s $s "$OUT/icon.png" --out "$OUT/icon.iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s*2)) $((s*2)) "$OUT/icon.png" --out "$OUT/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$OUT/icon.iconset" -o "$OUT/icon.icns"
+  rm -rf "$OUT/icon.iconset"
+fi
+cp "$OUT/icon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/app/Resources/emoji.txt" "$APP/Contents/Resources/emoji.txt"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Messenger</string>
+  <key>CFBundleDisplayName</key><string>Messenger</string>
+  <key>CFBundleIdentifier</key><string>local.messenger.native</string>
+  <key>CFBundleExecutable</key><string>Messenger</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>CFBundleDevelopmentRegion</key><string>pl</string>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - "$APP/Contents/MacOS/messenger-engine"
+codesign --force --sign - "$APP"
+echo "Built $APP"
+
+if [ "${1:-}" = "install" ]; then
+  pkill -x Messenger 2>/dev/null || true
+  sleep 1
+  rm -rf /Applications/Messenger.app
+  cp -R "$APP" /Applications/Messenger.app
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Messenger.app >/dev/null 2>&1 || true
+  echo "Installed /Applications/Messenger.app"
+fi
