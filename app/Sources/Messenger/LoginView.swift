@@ -153,3 +153,43 @@ struct LoginView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+
+struct PINView: View {
+    @Environment(AppModel.self) private var app
+    @State private var pin = ""
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "lock.shield").font(.system(size: 52)).foregroundStyle(OutgoingGradient())
+            Text("Historia zaszyfrowanych czatów").font(.title2.bold())
+            Text("Messenger trzyma historię zaszyfrowanych rozmów w kopii chronionej 6-cyfrowym PIN-em (tym samym, który ustawiłeś w aplikacji Messenger). Wpisz go, żeby wczytać starsze wiadomości z tych czatów. Możesz też pominąć – nowe wiadomości i tak będą działać.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 460)
+            SecureField("PIN", text: $pin)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 22, design: .monospaced))
+                .multilineTextAlignment(.center)
+                .frame(width: 180)
+                .onSubmit(submit)
+            if let err = app.loginError {
+                Text(err).foregroundStyle(.red).font(.callout)
+            }
+            HStack(spacing: 12) {
+                Button("Pomiń") { Task { await app.submitPIN("") } }
+                Button("Przywróć historię", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(pin.count != 6)
+            }
+            if app.loginBusy { ProgressView() }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .disabled(app.loginBusy)
+    }
+
+    private func submit() {
+        guard pin.count == 6, pin.allSatisfy(\.isNumber) else { return }
+        Task { await app.submitPIN(pin) }
+    }
+}
