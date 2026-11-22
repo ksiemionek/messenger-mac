@@ -1,0 +1,164 @@
+import Foundation
+
+struct Room: Codable, Identifiable, Hashable {
+    var roomId: String
+    var name: String
+    var avatar: String
+    var isDm: Bool
+    var dmUserId: String?
+    var memberCount: Int
+    var lastTs: Int64
+    var lastPreview: String
+    var lastSender: String
+    var lastFromMe: Bool
+    var unread: Int
+    var markedUnread: Bool
+    var mutedUntil: Int64
+    var archived: Bool
+    var myReadTs: Int64
+
+    var id: String { roomId }
+    var isUnread: Bool { unread > 0 || markedUnread }
+    var isMuted: Bool { mutedUntil > Int64(Date().timeIntervalSince1970 * 1000) }
+    var displayName: String { name.isEmpty ? "Rozmowa" : name }
+    var lastDate: Date { Date(timeIntervalSince1970: TimeInterval(lastTs) / 1000) }
+
+    var previewLine: String {
+        if lastPreview.isEmpty { return "" }
+        if lastFromMe { return "Ty: \(lastPreview)" }
+        if !isDm, !lastSender.isEmpty {
+            let first = lastSender.split(separator: " ").first.map(String.init) ?? lastSender
+            return "\(first): \(lastPreview)"
+        }
+        return lastPreview
+    }
+}
+
+struct RoomsResponse: Decodable { var rooms: [Room] }
+
+struct MediaInfo: Codable, Hashable {
+    var url: String
+    var thumb: String?
+    var mime: String?
+    var name: String?
+    var size: Int?
+    var width: Int?
+    var height: Int?
+    var durationMs: Int?
+    var gif: Bool?
+}
+
+struct ReplyPreview: Codable, Hashable {
+    var eventId: String
+    var senderName: String
+    var fromMe: Bool
+    var preview: String
+    var deleted: Bool
+}
+
+struct Reaction: Codable, Hashable {
+    var key: String
+    var count: Int
+    var senders: [String]
+    var mine: Bool
+    var myEventId: String?
+}
+
+struct LinkPreview: Codable, Hashable {
+    var url: String
+    var title: String?
+    var description: String?
+    var image: String?
+}
+
+struct Message: Codable, Identifiable, Hashable {
+    var eventId: String
+    var seq: Int64
+    var ts: Int64
+    var sender: String
+    var senderName: String
+    var senderAvatar: String
+    var fromMe: Bool
+    var kind: String
+    var body: String
+    var media: MediaInfo?
+    var location: String?
+    var replyTo: ReplyPreview?
+    var reactions: [Reaction]?
+    var links: [LinkPreview]?
+    var edited: Bool
+    var deleted: Bool
+    var status: String
+    var error: String?
+
+    var id: String { eventId }
+    var date: Date { Date(timeIntervalSince1970: TimeInterval(ts) / 1000) }
+    var isOnlyEmoji: Bool {
+        guard kind == "text", media == nil, replyTo == nil else { return false }
+        let t = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && t.count <= 3 && t.unicodeScalars.allSatisfy { s in
+            s == "\u{200D}" || s == "\u{FE0F}" || (s.properties.isEmoji && s.value > 0xFF)
+        }
+    }
+}
+
+struct ReadReceipt: Codable, Hashable {
+    var userId: String
+    var ts: Int64
+    var name: String
+    var avatar: String
+}
+
+struct MessagesResponse: Decodable {
+    var messages: [Message]
+    var receipts: [ReadReceipt]
+    var hasMoreLocal: Bool
+}
+
+struct Member: Codable, Hashable, Identifiable {
+    var userId: String
+    var name: String
+    var avatar: String
+    var nickname: String?
+    var id: String { userId }
+}
+
+struct MembersResponse: Decodable { var members: [Member] }
+
+struct BridgeState: Codable, Hashable {
+    var stateEvent: String
+    var error: String?
+    var message: String?
+    var info: [String: JSONStringish]?
+}
+
+/// Accepts any scalar JSON value as a string (for the free-form "info" map).
+struct JSONStringish: Codable, Hashable {
+    var value: String
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) { value = s }
+        else if let n = try? c.decode(Double.self) { value = String(n) }
+        else if let b = try? c.decode(Bool.self) { value = String(b) }
+        else { value = "" }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(value)
+    }
+}
+
+struct StatusUser: Codable, Hashable {
+    var id: String
+    var name: String
+    var avatar: String
+}
+
+struct EngineStatus: Decodable {
+    var loggedIn: Bool
+    var user: StatusUser?
+    var bridgeState: BridgeState?
+    var userAgent: String
+    var loginInProgress: Bool
+    var sessionEnded: Bool?
+}
