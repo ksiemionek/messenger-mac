@@ -143,3 +143,143 @@ struct Avatar: View {
 }
 
 // MARK: - colors
+
+extension Color {
+    static let mxBlue = Color(red: 0.0, green: 0.52, blue: 1.0)
+    static let mxPurple = Color(red: 0.54, green: 0.27, blue: 1.0)
+    static let mxIncomingLight = Color(red: 0.94, green: 0.94, blue: 0.95)
+    static let mxIncomingDark = Color(red: 0.20, green: 0.20, blue: 0.22)
+}
+
+struct OutgoingGradient: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        LinearGradient(colors: [.mxBlue, .mxPurple], startPoint: .bottomLeading, endPoint: .topTrailing)
+    }
+}
+
+// MARK: - video
+
+struct LoopingVideo: NSViewRepresentable {
+    let url: URL
+    var muted = true
+    var controls = false
+
+    final class Coordinator { var looper: AVPlayerLooper? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = controls ? .floating : .none
+        view.videoGravity = .resizeAspect
+        let item = AVPlayerItem(url: url)
+        let player = AVQueuePlayer()
+        player.isMuted = muted
+        context.coordinator.looper = AVPlayerLooper(player: player, templateItem: item)
+        view.player = player
+        player.play()
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: Coordinator) {
+        nsView.player?.pause()
+        coordinator.looper = nil
+    }
+}
+
+struct VideoPlayerView: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
+        view.player = AVPlayer(url: url)
+        return view
+    }
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {}
+    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: ()) { nsView.player?.pause() }
+}
+
+// MARK: - audio (voice messages)
+
+@MainActor
+@Observable
+final class AudioPlayback {
+    static let shared = AudioPlayback()
+    var playingURL: URL?
+    var progress: Double = 0
+    private var player: AVPlayer?
+    private var observer: Any?
+
+    func toggle(_ url: URL) {
+        if playingURL == url { stop(); return }
+        stop()
+        let p = AVPlayer(url: url)
+        player = p
+        playingURL = url
+        observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self, let d = self.player?.currentItem?.duration.seconds, d.isFinite, d > 0 else { return }
+                self.progress = t.seconds / d
+                if t.seconds >= d - 0.05 { self.stop() }
+            }
+        }
+        p.play()
+    }
+
+    func stop() {
+        if let observer { player?.removeTimeObserver(observer) }
+        observer = nil
+        player?.pause()
+        player = nil
+        playingURL = nil
+        progress = 0
+    }
+}
+
+// MARK: - typing dots
+
+struct TypingDots: View {
+    @State private var phase = 0.0
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3) { i in
+                    Circle()
+                        .fill(Color.secondary)
+                        .frame(width: 7, height: 7)
+                        .opacity(0.35 + 0.65 * max(0, sin(t * 6 - Double(i) * 0.8)))
+                }
+            }
+        }
+    }
+}
+
+// MARK: - time formatting
+
+enum TimeFormat {
+    static func short(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
+        if let days = cal.dateComponents([.day], from: date, to: .now).day, days < 7 {
+            return date.formatted(.dateTime.weekday(.abbreviated))
+        }
+        if cal.isDate(date, equalTo: .now, toGranularity: .year) {
+            return date.formatted(.dateTime.day().month(.abbreviated))
+        }
+        return date.formatted(.dateTime.day().month(.abbreviated).year())
+    }
+
+    static func separator(_ date: Date) -> String {
+        let cal = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if cal.isDateInToday(date) { return time }
+        if cal.isDateInYesterday(date) { return "Wczoraj, \(time)" }
+        if let days = cal.dateComponents([.day], from: date, to: .now).day, days < 7 {
+            return date.formatted(.dateTime.weekday(.wide)) + ", " + time
+        }
+        return date.formatted(.dateTime.day().month(.wide).year()) + ", " + time
+    }
+}
