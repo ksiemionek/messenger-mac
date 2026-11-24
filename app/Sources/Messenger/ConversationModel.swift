@@ -1,0 +1,313 @@
+import Foundation
+import AppKit
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class ConversationModel {
+    let roomID: String
+    unowned let app: AppModel
+
+    var messages: [Message] = []
+    var receipts: [ReadReceipt] = []
+    var members: [Member] = []
+    var isLoaded = false
+    var loadingOlder = false
+    var reachedStart = false
+    var draft = ""
+    var replyTo: Message?
+    var editing: Message?
+    var sendError: String?
+    var settings: RoomSettings?
+    var settingsError: String?
+    /// bumps when new messages arrive at the bottom so the view can autoscroll
+    var bottomVersion = 0
+
+    private var reloadTask: Task<Void, Never>?
+    private var receiptsTask: Task<Void, Never>?
+    private var typingSent = false
+    private var typingTask: Task<Void, Never>?
+    private let pageSize = 50
+
+    init(roomID: String, app: AppModel) {
+        self.roomID = roomID
+        self.app = app
+    }
+
+    var path: String { "/api/rooms/\(roomID)" }
+
+    func activate() {
+        if !isLoaded { Task { await reload() } }
+    }
+
+    /// Drops the loaded messages to save memory; `activate()` loads them again.
+    func releaseMessages() {
+        reloadTask?.cancel()
+        receiptsTask?.cancel()
+        messages = []
+        receipts = []
+        isLoaded = false
+        reachedStart = false
+    }
+
+    func reload() async {
+        do {
+            let resp = try await Engine.shared.request("GET", path + "/messages", query: ["limit": String(max(pageSize, messages.count))], as: MessagesResponse.self)
+            let hadMessages = !messages.isEmpty
+            messages = resp.messages
+            receipts = resp.receipts
+            isLoaded = true
+            if !hadMessages { bottomVersion += 1 }
+            if members.isEmpty { await loadMembers() }
+            if settings == nil { await loadSettings() }
+            if messages.count < 15 && !reachedStart { await loadOlder() }
+        } catch {
+            // engine not ready yet; will retry on next event
+        }
+    }
+
+    func scheduleReload() {
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await self?.reload()
+        }
+    }
+
+    func scheduleReceiptsReload() {
+        receiptsTask?.cancel()
+        receiptsTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            if let resp = try? await Engine.shared.request("GET", self.path + "/messages", query: ["limit": "1"], as: MessagesResponse.self) {
+                self.receipts = resp.receipts
+            }
+        }
+    }
+
+    func loadMembers() async {
+        if let resp = try? await Engine.shared.request("GET", path + "/members", as: MembersResponse.self) {
+            members = resp.members
+        }
+    }
+
+    func memberName(_ userID: String) -> String {
+        nickname(userID) ?? members.first { $0.userId == userID }?.name ?? ""
+    }
+
+    func loadOlder() async {
+        guard !loadingOlder, !reachedStart else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        func fetchLocal() async -> [Message] {
+            var q = ["limit": String(pageSize)]
+            if let first = messages.first {
+                q["before_ts"] = String(first.ts)
+                q["before_seq"] = String(first.seq)
+            }
+            return (try? await Engine.shared.request("GET", path + "/messages", query: q, as: MessagesResponse.self))?.messages ?? []
+        }
+        var older = await fetchLocal()
+        if older.count < pageSize {
+            // ask Messenger for more history
+            let resp = try? await Engine.shared.post(path + "/backfill", timeout: 60)
+            let more = await fetchLocal()
+            if more.count > older.count { older = more }
+            if resp?["done"]?.bool == true && more.count < pageSize { reachedStart = more.isEmpty || older.count < pageSize }
+            if resp == nil && older.isEmpty { reachedStart = true }
+        }
+        let existing = Set(messages.map(\.eventId))
+        let fresh = older.filter { !existing.contains($0.eventId) }
+        if fresh.isEmpty, older.count < pageSize { reachedStart = true }
+        messages.insert(contentsOf: fresh, at: 0)
+    }
+
+    // MARK: - chat settings (synced with Messenger)
+
+    func theme(_ scheme: ColorScheme) -> ChatTheme { ChatTheme.from(settings, scheme: scheme) }
+    var quickEmoji: String {
+        let e = settings?.customEmoji ?? ""
+        return e.isEmpty ? "👍" : e
+    }
+
+    func nickname(_ userID: String) -> String? {
+        settings?.nicknames.first { $0.userId == userID }?.nickname
+    }
+
+    /// Name to show for a sender: their nickname in this chat, else the profile name.
+    func displayName(_ userID: String, fallback: String) -> String {
+        nickname(userID) ?? fallback
+    }
+
+    func loadSettings() async {
+        if let s = try? await Engine.shared.request("GET", path + "/settings", as: RoomSettings.self) {
+            settings = s
+        }
+    }
+
+    private func settingsAction(_ sub: String, _ body: [String: Any], optimistic: (inout RoomSettings) -> Void) {
+        let before = settings
+        if var s = settings { optimistic(&s); settings = s }
+        settingsError = nil
+        Task {
+            do {
+                try await Engine.shared.post(path + sub, body)
+                await loadSettings()
+            } catch {
+                settings = before
+                settingsError = error.localizedDescription
+            }
+        }
+    }
+
+    func setTheme(_ t: ThemeInfo) {
+        settingsAction("/theme", ["fbid": t.fbid]) { $0.themeFbid = t.fbid; $0.theme = t }
+    }
+
+    func setQuickEmoji(_ e: String) {
+        settingsAction("/emoji", ["emoji": e]) { $0.customEmoji = e }
+    }
+
+    func setNickname(_ userID: String, _ nick: String) {
+        let n = nick.trimmingCharacters(in: .whitespacesAndNewlines)
+        settingsAction("/nickname", ["user_id": userID, "nickname": n]) { s in
+            s.nicknames.removeAll { $0.userId == userID }
+            if !n.isEmpty { s.nicknames.append(Nickname(userId: userID, nickname: n)) }
+        }
+    }
+
+    func rename(_ name: String) {
+        settingsAction("/rename", ["name": name]) { _ in }
+    }
+
+    // MARK: - live updates
+
+    func handleEvent(eventID: String, sender: String?) {
+        Task {
+            guard let msg = try? await Engine.shared.request("GET", "/api/messages/\(eventID)", as: Message.self) else { return }
+            upsert(msg)
+            if !msg.fromMe, app.selectedRoomID == roomID, NSApp.isActive {
+                app.markRead(roomID)
+            }
+        }
+    }
+
+    private func upsert(_ msg: Message) {
+        if let i = messages.firstIndex(where: { $0.eventId == msg.eventId }) {
+            messages[i] = msg
+            return
+        }
+        // insert keeping (ts, seq) order; new messages almost always go last
+        let idx = messages.lastIndex { ($0.ts, $0.seq) < (msg.ts, msg.seq) }.map { $0 + 1 } ?? 0
+        messages.insert(msg, at: idx)
+        if idx == messages.count - 1 { bottomVersion += 1 }
+    }
+
+    func updateStatus(eventID: String, status: String, error: String?) {
+        if let i = messages.firstIndex(where: { $0.eventId == eventID }) {
+            messages[i].status = status
+            messages[i].error = error
+        }
+    }
+
+    // MARK: - actions
+
+    /// Attachments waiting in the composer (pasted, dropped or picked), sent with the next Enter.
+    var pending: [URL] = []
+
+    func addPending(_ urls: [URL]) {
+        for u in urls where !pending.contains(u) { pending.append(u) }
+    }
+
+    var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty
+    }
+
+    func send() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pending.isEmpty && editing == nil {
+            let files = pending
+            pending = []
+            sendFiles(files)
+        }
+        guard !text.isEmpty else { return }
+        draft = ""
+        stopTyping()
+        if let editing {
+            self.editing = nil
+            Task {
+                do { try await Engine.shared.post(path + "/edit", ["event_id": editing.eventId, "text": text]) }
+                catch { sendError = error.localizedDescription }
+            }
+            return
+        }
+        var body: [String: Any] = ["text": text]
+        if let replyTo { body["reply_to"] = replyTo.eventId }
+        replyTo = nil
+        Task {
+            do { try await Engine.shared.post(path + "/send", body) }
+            catch { sendError = error.localizedDescription }
+        }
+    }
+
+    func sendLike(_ emoji: String = "👍") {
+        Task { try? await Engine.shared.post(path + "/send", ["text": emoji]) }
+    }
+
+    func sendFiles(_ urls: [URL]) {
+        let reply = replyTo?.eventId
+        replyTo = nil
+        for url in urls {
+            Task {
+                do { try await Engine.shared.upload(roomID: roomID, fileURL: url, replyTo: reply) }
+                catch { sendError = error.localizedDescription }
+            }
+        }
+    }
+
+    func react(_ msg: Message, _ key: String) {
+        Task { try? await Engine.shared.post(path + "/react", ["event_id": msg.eventId, "key": key]) }
+    }
+
+    func delete(_ msg: Message) {
+        Task { try? await Engine.shared.post(path + "/redact", ["event_id": msg.eventId]) }
+    }
+
+    func startEditing(_ msg: Message) {
+        replyTo = nil
+        editing = msg
+        draft = msg.body
+    }
+
+    func draftChanged() {
+        guard !draft.isEmpty else { stopTyping(); return }
+        if !typingSent {
+            typingSent = true
+            Task { try? await Engine.shared.post(path + "/typing", ["typing": true]) }
+        }
+        typingTask?.cancel()
+        typingTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.stopTyping()
+        }
+    }
+
+    private func stopTyping() {
+        typingTask?.cancel()
+        if typingSent {
+            typingSent = false
+            Task { try? await Engine.shared.post(path + "/typing", ["typing": false]) }
+        }
+    }
+
+    /// Receipts to show under a given message: users whose read position is at/after it but before the next one.
+    func readers(after index: Int) -> [ReadReceipt] {
+        guard index < messages.count else { return [] }
+        let msg = messages[index]
+        let nextTS = index + 1 < messages.count ? messages[index + 1].ts : Int64.max
+        return receipts.filter { $0.ts >= msg.ts && $0.ts < nextTS && $0.userId != msg.sender }
+    }
+}
