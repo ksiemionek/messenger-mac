@@ -269,3 +269,120 @@ struct ConversationView: View {
         )
     }
 }
+
+private struct ImageRef: Identifiable { let path: String; var id: String { path } }
+
+struct ImageViewer: View {
+    let path: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black
+            if let image {
+                ZoomableImage(image: image)
+            } else {
+                ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            HStack(spacing: 10) {
+                if let url = Engine.shared.mediaURL(path) {
+                    circleButton("arrow.down.to.line", help: "Pobierz") { save(url) }
+                }
+                circleButton("xmark", help: "Zamknij") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+        }
+        .frame(minWidth: 500, idealWidth: 900, maxWidth: .infinity, minHeight: 400, idealHeight: 700, maxHeight: .infinity)
+        .task(id: path) {
+            guard let url = Engine.shared.mediaURL(path) else { return }
+            image = await ImageCache.shared.load(url)
+        }
+    }
+
+    private func circleButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(.black.opacity(0.55)))
+                .overlay(Circle().strokeBorder(.white.opacity(0.15)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func save(_ url: URL) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "zdjecie.jpg"
+        panel.begin { r in
+            guard r == .OK, let dest = panel.url else { return }
+            Task { if let (d, _) = try? await URLSession.shared.data(from: url) { try? d.write(to: dest) } }
+        }
+    }
+}
+
+/// Image fitted to the view that zooms with pinch / double-click (up to 8×) and pans when zoomed.
+struct ZoomableImage: NSViewRepresentable {
+    let image: NSImage
+
+    func makeNSView(context: Context) -> FitScrollView {
+        let scroll = FitScrollView()
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 1
+        scroll.maxMagnification = 8
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = false
+        scroll.contentView = CenteringClipView()
+        scroll.contentView.drawsBackground = false
+        let iv = NSImageView()
+        iv.image = image
+        iv.imageScaling = .scaleProportionallyUpOrDown
+        iv.animates = true
+        scroll.documentView = iv
+        let dbl = NSClickGestureRecognizer(target: scroll, action: #selector(FitScrollView.toggleZoom(_:)))
+        dbl.numberOfClicksRequired = 2
+        iv.addGestureRecognizer(dbl)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: FitScrollView, context: Context) {
+        (scroll.documentView as? NSImageView)?.image = image
+    }
+
+    final class FitScrollView: NSScrollView {
+        // the image view always has the visible size at 1×, so magnification zooms the fitted image
+        override func tile() {
+            super.tile()
+            documentView?.setFrameSize(contentSize)
+        }
+
+        @objc func toggleZoom(_ g: NSClickGestureRecognizer) {
+            if magnification > 1.01 {
+                animator().magnification = 1
+            } else if let doc = documentView {
+                let p = g.location(in: doc)
+                NSAnimationContext.runAnimationGroup { _ in
+                    animator().setMagnification(2.5, centeredAt: p)
+                }
+            }
+        }
+    }
+
+    /// keeps the image centred instead of pinned to the corner when it's smaller than the view
+    final class CenteringClipView: NSClipView {
+        override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+            var rect = super.constrainBoundsRect(proposedBounds)
+            guard let doc = documentView else { return rect }
+            if rect.width > doc.frame.width { rect.origin.x = (doc.frame.width - rect.width) / 2 }
+            if rect.height > doc.frame.height { rect.origin.y = (doc.frame.height - rect.height) / 2 }
+            return rect
+        }
+    }
+}
