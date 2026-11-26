@@ -1,0 +1,424 @@
+import SwiftUI
+import AppKit
+
+struct MessageLayout: Equatable {
+    var firstInGroup: Bool
+    var lastInGroup: Bool
+    var showName: Bool
+    var showAvatar: Bool
+    var showStatus: Bool
+    var readers: [ReadReceipt]
+}
+
+/// Lets the child be at most `max` wide but otherwise hug its content
+/// (unlike .frame(maxWidth:), which stretches to the max).
+struct MaxWidth: Layout {
+    let max: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let w = min(proposal.width ?? max, max)
+        return child.sizeThatFits(ProposedViewSize(width: w, height: nil))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// Text with clickable links. NSDataDetector is costly to create and run, so it is shared and its results cached.
+enum Linkifier {
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private final class Box { let value: AttributedString; init(_ v: AttributedString) { value = v } }
+    private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 2000; return c }()
+
+    static func attributed(_ text: String) -> AttributedString {
+        // links need a dot or a scheme; skip the detector for plain chat lines
+        guard text.contains(".") || text.contains(":") else { return AttributedString(text) }
+        if let hit = cache.object(forKey: text as NSString) { return hit.value }
+        var attr = AttributedString(text)
+        if let detector {
+            let ns = text as NSString
+            for match in detector.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                guard let url = match.url, let range = Range(match.range, in: text),
+                      let lower = AttributedString.Index(range.lowerBound, within: attr),
+                      let upper = AttributedString.Index(range.upperBound, within: attr) else { continue }
+                attr[lower..<upper].link = url
+                attr[lower..<upper].underlineStyle = .single
+            }
+        }
+        cache.setObject(Box(attr), forKey: text as NSString)
+        return attr
+    }
+}
+
+struct MessageRow: View, Equatable {
+    /// Rows only re-render when their own data changes, not whenever the chat view does
+    /// (the callbacks are new closures every time, so they're left out of the comparison).
+    static func == (a: MessageRow, b: MessageRow) -> Bool {
+        a.msg == b.msg && a.layout == b.layout && a.isGroupChat == b.isGroupChat
+            && a.showTime == b.showTime && a.conv === b.conv && a.theme == b.theme
+    }
+
+    let msg: Message
+    let layout: MessageLayout
+    let isGroupChat: Bool
+    let conv: ConversationModel
+    let theme: ChatTheme
+    var onOpenImage: (String) -> Void
+    var onJump: (String) -> Void
+    /// show the send time above the message (toggled by clicking it)
+    var showTime = false
+    var onToggleTime: () -> Void = {}
+
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(PrefKey.textScale) private var textScale = 1.0
+    @State private var hovering = false
+    @State private var showPicker = false
+
+    private var incomingColor: Color { theme.incomingSolid(scheme) }
+    private var metaColor: Color { theme.hasBackground ? theme.secondaryTextColor : .secondary }
+    private var side: HorizontalAlignment { msg.fromMe ? .trailing : .leading }
+    private var hasReactions: Bool { msg.reactions?.isEmpty == false }
+
+    var body: some View {
+        VStack(alignment: side, spacing: 2) {
+            if showTime {
+                Text(msg.edited ? "Wiadomość edytowana · \(TimeFormat.separator(msg.date))" : TimeFormat.separator(msg.date))
+                    .font(.caption)
+                    .foregroundStyle(metaColor)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 10).padding(.bottom, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            if layout.showName && !msg.fromMe {
+                Text(conv.displayName(msg.sender, fallback: msg.senderName))
+                    .font(.caption).foregroundStyle(metaColor)
+                    .padding(.leading, 12 + 28 + 8 + 4)
+                    .padding(.top, 6)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if msg.fromMe { Spacer(minLength: 80) }
+                if !msg.fromMe { avatarSlot.padding(.leading, 12).padding(.bottom, hasReactions ? 16 : 0) }
+                VStack(alignment: side, spacing: 3) {
+                    if let reply = msg.replyTo { replyQuote(reply) }
+                    HStack(alignment: .center, spacing: 6) {
+                        if msg.fromMe { actions }
+                        MaxWidth(max: 520) { content }
+                            .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
+                            .overlay(alignment: msg.fromMe ? .bottomLeading : .bottomTrailing) { reactionsBadge }
+                            .contextMenu { menuItems }
+                            .padding(.bottom, hasReactions ? 16 : 0)
+                        if !msg.fromMe { actions }
+                    }
+                }
+                if !msg.fromMe { Spacer(minLength: 80) }
+            }
+            .padding(.trailing, msg.fromMe ? 14 : 0)
+            footer
+        }
+        .padding(.top, layout.firstInGroup ? 6 : 1)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder private var avatarSlot: some View {
+        if layout.showAvatar {
+            Avatar(path: msg.senderAvatar, name: msg.senderName, size: 28)
+        } else {
+            Color.clear.frame(width: 28, height: 28)
+        }
+    }
+
+    // MARK: content
+
+    @ViewBuilder private var content: some View {
+        if msg.deleted {
+            Text(msg.fromMe ? "Usunąłeś wiadomość" : "\(firstName) usunął(a) wiadomość")
+                .italic()
+                .font(.system(size: 14 * textScale))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .overlay(bubbleShape.stroke(Color.secondary.opacity(0.4), lineWidth: 1))
+        } else if msg.kind == "notice" && msg.body.hasPrefix("Failed to transfer") {
+            FailedMediaView(msg: msg, conv: conv, shape: bubbleShape, textScale: textScale)
+        } else if msg.isOnlyEmoji {
+            Text(msg.body).font(.system(size: 40 * textScale))
+        } else {
+            VStack(alignment: side, spacing: 2) {
+                if let media = msg.media { mediaView(media) }
+                if msg.kind == "location" { locationView }
+                if !msg.body.isEmpty || msg.kind == "text" { textBubble }
+                if let link = msg.links?.first, !link.url.isEmpty { linkCard(link) }
+            }
+        }
+    }
+
+    private var firstName: String {
+        let n = conv.displayName(msg.sender, fallback: msg.senderName)
+        return n.split(separator: " ").first.map(String.init) ?? n
+    }
+
+    private var bubbleShape: UnevenRoundedRectangle {
+        let big: CGFloat = 18, small: CGFloat = 5
+        if msg.fromMe {
+            return UnevenRoundedRectangle(topLeadingRadius: big, bottomLeadingRadius: big,
+                                          bottomTrailingRadius: layout.lastInGroup ? big : small,
+                                          topTrailingRadius: layout.firstInGroup && msg.replyTo == nil ? big : small)
+        }
+        return UnevenRoundedRectangle(topLeadingRadius: layout.firstInGroup && msg.replyTo == nil ? big : small,
+                                      bottomLeadingRadius: layout.lastInGroup ? big : small,
+                                      bottomTrailingRadius: big, topTrailingRadius: big)
+    }
+
+    private var textBubble: some View {
+        Text(linkified(msg.body))
+            .font(.system(size: 14.5 * textScale))
+            .italic(msg.kind == "emote")
+            .foregroundStyle(msg.fromMe ? theme.outgoingText : theme.incomingTextColor)
+            .tint(msg.fromMe ? theme.outgoingText : theme.accent)
+            .textSelection(.enabled)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background {
+                if msg.fromMe {
+                    ViewportGradient(colors: theme.colors, shape: bubbleShape)
+                } else if let inc = theme.incoming, inc.count > 1 {
+                    ViewportGradient(colors: inc, shape: bubbleShape)
+                } else {
+                    bubbleShape.fill(theme.incomingFill(scheme))
+                }
+            }
+            .opacity(msg.status == "sending" ? 0.7 : 1)
+    }
+
+    private func linkified(_ text: String) -> AttributedString { Linkifier.attributed(text) }
+
+    private func mediaSize(_ m: MediaInfo, maxW: CGFloat = 300, maxH: CGFloat = 340) -> CGSize {
+        let w = CGFloat(m.width ?? 0), h = CGFloat(m.height ?? 0)
+        guard w > 0, h > 0 else { return CGSize(width: 240, height: 240) }
+        let scale = min(maxW / w, maxH / h, 1)
+        return CGSize(width: max(w * scale, 60), height: max(h * scale, 60))
+    }
+
+    @ViewBuilder private func mediaView(_ m: MediaInfo) -> some View {
+        let url = Engine.shared.mediaURL(m.url)
+        switch msg.kind {
+        case "sticker":
+            RemoteImage(path: m.url, contentMode: .fit, maxPoint: 130).frame(width: 130, height: 130)
+        case "image":
+            let size = mediaSize(m)
+            Group {
+                if m.gif == true || m.mime == "image/gif", let url {
+                    AnimatedImage(url: url)
+                } else {
+                    RemoteImage(path: m.url, maxPoint: max(size.width, size.height))
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .onTapGesture { onOpenImage(m.url) }
+        case "video":
+            let size = mediaSize(m)
+            if let url {
+                Group {
+                    if m.gif == true { LoopingVideo(url: url) } else { VideoPlayerView(url: url) }
+                }
+                .frame(width: size.width, height: size.height)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+        case "audio":
+            if let url { VoiceMessageView(url: url, durationMs: m.durationMs, fromMe: msg.fromMe, background: incomingColor, theme: theme) }
+        default:
+            FileBubble(media: m, fromMe: msg.fromMe, background: incomingColor, theme: theme)
+        }
+    }
+
+    private var locationView: some View {
+        Button {
+            if let loc = msg.location, let coords = loc.split(separator: ":").last?.split(separator: ";").first {
+                let parts = coords.split(separator: ",")
+                if parts.count >= 2, let u = URL(string: "https://maps.apple.com/?ll=\(parts[0]),\(parts[1])") {
+                    NSWorkspace.shared.open(u)
+                }
+            }
+        } label: {
+            Label("Lokalizacja – otwórz w Mapach", systemImage: "mappin.and.ellipse")
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(bubbleShape.fill(incomingColor))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func linkCard(_ link: LinkPreview) -> some View {
+        Button {
+            if let u = URL(string: link.url) { NSWorkspace.shared.open(u) }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let img = link.image, !img.isEmpty {
+                    RemoteImage(path: img, maxPoint: 400).frame(width: 280, height: 140).clipped()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let t = link.title, !t.isEmpty { Text(t).font(.callout.bold()).lineLimit(2) }
+                    if let d = link.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                    Text(URL(string: link.url)?.host ?? link.url).font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(10)
+            }
+            .frame(width: 280, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(incomingColor))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: reply quote
+
+    private func replyQuote(_ r: ReplyPreview) -> some View {
+        VStack(alignment: side, spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 9))
+                Text(replyLabel(r)).font(.caption2)
+            }
+            .foregroundStyle(metaColor)
+            .padding(.horizontal, 4)
+            Button { onJump(r.eventId) } label: {
+                MaxWidth(max: 420) {
+                    Text(r.preview)
+                        .font(.system(size: 13 * textScale))
+                        .lineLimit(3)
+                        .foregroundStyle(.secondary)
+                        .italic(r.deleted)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(theme.hasBackground ? AnyShapeStyle(incomingColor.opacity(0.75)) : AnyShapeStyle(Color.secondary.opacity(scheme == .dark ? 0.16 : 0.09))))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1))
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Pokaż oryginalną wiadomość")
+        }
+        .padding(.top, 4)
+    }
+
+    private func replyLabel(_ r: ReplyPreview) -> String {
+        let me = msg.fromMe
+        if me && r.fromMe { return "Odpowiedziałeś sobie" }
+        if me { return "Odpowiedziałeś: \(r.senderName)" }
+        if r.fromMe { return "\(firstName) odpowiedział(a) Tobie" }
+        return "\(firstName) odpowiedział(a): \(r.senderName)"
+    }
+
+    @ViewBuilder private var reactionsBadge: some View {
+        if let reactions = msg.reactions, !reactions.isEmpty {
+            HStack(spacing: 1) {
+                ForEach(reactions.prefix(3), id: \.key) { r in Text(r.key).font(.system(size: 12)) }
+                let total = reactions.reduce(0) { $0 + $1.count }
+                if total > 1 { Text("\(total)").font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 2) }
+            }
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(Capsule().fill(theme.reactionPill ?? (scheme == .dark ? Color(white: 0.17) : .white)).shadow(color: .black.opacity(0.18), radius: 1.5, y: 0.5))
+            .offset(x: msg.fromMe ? -4 : 4, y: 15)
+            .help(reactions.map { "\($0.key) \($0.senders.joined(separator: ", "))" }.joined(separator: "\n"))
+            .onTapGesture {
+                if let mine = reactions.first(where: \.mine) { conv.react(msg, mine.key) }
+            }
+        }
+    }
+
+    // MARK: actions
+
+    private var actions: some View {
+        let visible = (hovering || showPicker) && !msg.deleted
+        return HStack(spacing: 2) {
+            Button { showPicker.toggle() } label: { actionIcon("face.smiling") }
+                .help("Reaguj")
+                .popover(isPresented: $showPicker, arrowEdge: .top) {
+                    EmojiPickerView(mode: .reaction, current: msg.reactions?.first(where: \.mine)?.key) { key in
+                        showPicker = false
+                        conv.react(msg, key)
+                    }
+                }
+            Button { conv.editing = nil; conv.replyTo = msg } label: { actionIcon("arrowshape.turn.up.left") }
+                .help("Odpowiedz")
+            Menu { menuItems } label: { actionIcon("ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Więcej")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .padding(.bottom, hasReactions ? 16 : 0)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+    }
+
+    private func actionIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .medium))
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(Color.secondary.opacity(0.12)))
+            .contentShape(Circle())
+    }
+
+    @ViewBuilder private var menuItems: some View {
+        if !msg.deleted {
+            Menu("Reaguj") {
+                ForEach(Prefs.split(UserDefaults.standard.string(forKey: PrefKey.quickReactions) ?? ""), id: \.self) { k in
+                    Button(k) { conv.react(msg, k) }
+                }
+            }
+            Button("Odpowiedz") { conv.editing = nil; conv.replyTo = msg }
+            if !msg.body.isEmpty {
+                Button("Kopiuj") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(msg.body, forType: .string)
+                }
+            }
+            if let m = msg.media, let url = Engine.shared.mediaURL(m.url) {
+                Button("Zapisz plik…") { saveMedia(url, name: m.name ?? "plik") }
+            }
+            if msg.fromMe && msg.kind == "text" {
+                Button("Edytuj") { conv.startEditing(msg) }
+            }
+            if msg.fromMe {
+                Divider()
+                Button("Cofnij wysłanie (usuń u wszystkich)", role: .destructive) { conv.delete(msg) }
+            }
+        }
+    }
+
+    // MARK: footer
+
+    @ViewBuilder private var footer: some View {
+        let edited = msg.edited && !msg.deleted
+        let failed = msg.status == "failed"
+        if edited || failed || layout.showStatus || !layout.readers.isEmpty {
+            HStack(spacing: 4) {
+                if msg.fromMe { Spacer() }
+                if edited { Text("Edytowano").font(.caption2).foregroundStyle(metaColor) }
+                if failed {
+                    Label("Nie wysłano\(msg.error.map { ": \($0)" } ?? "")", systemImage: "exclamationmark.circle.fill")
+                        .font(.caption2).foregroundStyle(.red).lineLimit(1)
+                } else if layout.showStatus && layout.readers.isEmpty {
+                    Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
+                }
+                ForEach(layout.readers.prefix(5), id: \.userId) { r in
+                    Avatar(path: r.avatar, name: r.name, size: 14).help("Wyświetlone przez: \(r.name)")
+                }
+                if !msg.fromMe { Spacer() }
+            }
+            .padding(.leading, msg.fromMe ? 0 : 48)
+            .padding(.trailing, 14)
+            .padding(.top, 1)
+        }
+    }
+
+    private func saveMedia(_ url: URL, name: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.begin { resp in
+            guard resp == .OK, let dest = panel.url else { return }
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: url) {
+                    try? data.write(to: dest)
+                }
+            }
+        }
+    }
+}
