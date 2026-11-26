@@ -422,3 +422,103 @@ struct MessageRow: View, Equatable {
         }
     }
 }
+
+struct AnimatedImage: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> NSImageView {
+        let v = NSImageView()
+        v.animates = true
+        v.imageScaling = .scaleProportionallyUpOrDown
+        v.canDrawSubviewsIntoLayer = true
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        Task { @MainActor in v.image = await ImageCache.shared.load(url) }
+        return v
+    }
+    func updateNSView(_ nsView: NSImageView, context: Context) {}
+}
+
+struct VoiceMessageView: View {
+    let url: URL
+    let durationMs: Int?
+    let fromMe: Bool
+    let background: Color
+    let theme: ChatTheme
+    private var playback: AudioPlayback { AudioPlayback.shared }
+
+    var body: some View {
+        let playing = playback.playingURL == url
+        HStack(spacing: 10) {
+            Button { playback.toggle(url) } label: {
+                Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 26))
+            }
+            .buttonStyle(.plain)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill((fromMe ? theme.outgoingText : Color.secondary).opacity(0.35))
+                    Capsule().fill(fromMe ? theme.outgoingText : theme.accent)
+                        .frame(width: geo.size.width * (playing ? playback.progress : 0))
+                }
+            }
+            .frame(width: 140, height: 4)
+            Text(durationText).font(.caption.monospacedDigit())
+        }
+        .foregroundStyle(fromMe ? theme.outgoingText : theme.incomingTextColor)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background {
+            if fromMe { ViewportGradient(colors: theme.colors, shape: Capsule()) } else { Capsule().fill(background) }
+        }
+    }
+
+    private var durationText: String {
+        guard let ms = durationMs, ms > 0 else { return "" }
+        let s = ms / 1000
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+struct FileBubble: View {
+    let media: MediaInfo
+    let fromMe: Bool
+    let background: Color
+    let theme: ChatTheme
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.fill").font(.system(size: 22))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(media.name ?? "Plik").font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                    if let size = media.size, size > 0 {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)).font(.caption)
+                            .opacity(0.8)
+                    }
+                }
+            }
+            .foregroundStyle(fromMe ? theme.outgoingText : theme.incomingTextColor)
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background {
+                if fromMe { ViewportGradient(colors: theme.colors, shape: RoundedRectangle(cornerRadius: 18)) } else { RoundedRectangle(cornerRadius: 18).fill(background) }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func open() {
+        guard let url = Engine.shared.mediaURL(media.url) else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+            let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            let name = media.name ?? "plik"
+            var dest = downloads.appendingPathComponent(name)
+            var n = 1
+            while FileManager.default.fileExists(atPath: dest.path) {
+                let base = name as NSString
+                dest = downloads.appendingPathComponent("\(base.deletingPathExtension) (\(n)).\(base.pathExtension)")
+                n += 1
+            }
+            try? data.write(to: dest)
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        }
+    }
+}
