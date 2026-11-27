@@ -1,0 +1,185 @@
+import SwiftUI
+import AppKit
+
+enum PrefKey {
+    static let quickReactions = "quickReactions"
+    static let recentEmoji = "recentEmoji"
+    static let notifEnabled = "notifEnabled"
+    static let notifSound = "notifSound"
+    static let notifPreview = "notifPreview"
+    static let appearance = "appearance"
+    static let textScale = "textScale"
+    static func theme(_ room: String) -> String { "theme." + room }
+    static func quickEmoji(_ room: String) -> String { "quick." + room }
+}
+
+enum Prefs {
+    static let defaultQuickReactions = ["❤️", "😆", "😮", "😢", "😠", "👍"]
+
+    static func register() {
+        UserDefaults.standard.register(defaults: [
+            PrefKey.notifEnabled: true,
+            PrefKey.notifSound: true,
+            PrefKey.notifPreview: true,
+            PrefKey.appearance: "system",
+            PrefKey.textScale: 1.0,
+            PrefKey.quickReactions: defaultQuickReactions.joined(separator: "|"),
+        ])
+    }
+
+    static func split(_ s: String) -> [String] { s.split(separator: "|").map(String.init) }
+
+    static func addRecent(_ emoji: String) {
+        var list = split(UserDefaults.standard.string(forKey: PrefKey.recentEmoji) ?? "")
+        list.removeAll { $0 == emoji }
+        list.insert(emoji, at: 0)
+        UserDefaults.standard.set(list.prefix(27).joined(separator: "|"), forKey: PrefKey.recentEmoji)
+    }
+}
+
+struct ChatTheme: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let colors: [Color]
+    var outgoingText: Color = .white
+    var incoming: [Color]? = nil
+    var incomingText: Color? = nil
+    var background: [Color]? = nil
+    var backgroundImage: String? = nil
+    var composer: Color? = nil
+    var composerInput: Color? = nil
+    var composerTint: Color? = nil
+    var titleBar: Color? = nil
+    var titleBarText: Color? = nil
+    var titleBarTint: Color? = nil
+    var reactionPill: Color? = nil
+    var secondaryText: Color? = nil
+
+    var gradient: LinearGradient {
+        LinearGradient(colors: colors.count == 1 ? [colors[0], colors[0]] : colors, startPoint: .top, endPoint: .bottom)
+    }
+    var accent: Color { composerTint ?? colors.first ?? .mxBlue }
+    var hasBackground: Bool { backgroundImage != nil || !(background ?? []).isEmpty }
+
+    func incomingFill(_ scheme: ColorScheme) -> AnyShapeStyle {
+        if let inc = incoming, !inc.isEmpty {
+            return AnyShapeStyle(LinearGradient(colors: inc.count == 1 ? [inc[0], inc[0]] : inc, startPoint: .top, endPoint: .bottom))
+        }
+        return AnyShapeStyle(scheme == .dark ? Color.mxIncomingDark : Color.mxIncomingLight)
+    }
+
+    func incomingSolid(_ scheme: ColorScheme) -> Color {
+        incoming?.first ?? (scheme == .dark ? .mxIncomingDark : .mxIncomingLight)
+    }
+
+    var incomingTextColor: Color { incomingText ?? .primary }
+
+    /// Theme's input colour, unless it's the flat grey Facebook sends for some custom themes.
+    private var usableComposerInput: Color? {
+        guard let c = composerInput, let n = NSColor(c).usingColorSpace(.sRGB) else { return nil }
+        let r = n.redComponent, g = n.greenComponent, b = n.blueComponent
+        let spread = max(r, g, b) - min(r, g, b)
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return (spread < 0.06 && lum > 0.3 && lum < 0.8) ? nil : c
+    }
+
+    /// Fill of the message field.
+    func inputFill(_ scheme: ColorScheme) -> AnyShapeStyle {
+        if let c = usableComposerInput { return AnyShapeStyle(c) }
+        if hasBackground { return AnyShapeStyle(scheme == .dark ? Color.black.opacity(0.38) : Color.white.opacity(0.6)) }
+        return AnyShapeStyle(Color.secondary.opacity(0.12))
+    }
+
+    /// Text colour inside the message field.
+    func inputText(_ scheme: ColorScheme) -> Color {
+        if let c = usableComposerInput { return ChatTheme.readableText(on: [c]) }
+        if hasBackground { return scheme == .dark ? .white : Color(white: 0.08) }
+        return .primary
+    }
+    var secondaryTextColor: Color { secondaryText ?? .secondary }
+
+    static func hex(_ v: UInt32) -> Color {
+        Color(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
+    }
+
+    /// "#RRGGBB" or "#AARRGGBB".
+    static func hex(_ s: String?) -> Color? {
+        guard let s else { return nil }
+        let t = s.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard let v = UInt32(t, radix: 16) else { return nil }
+        if t.count == 8 {
+            let a = Double((v >> 24) & 0xff) / 255
+            return Color(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255, opacity: a)
+        }
+        return t.count == 6 ? hex(v) : nil
+    }
+
+    static func luminance(_ c: Color) -> Double? {
+        guard let n = NSColor(c).usingColorSpace(.sRGB) else { return nil }
+        func lin(_ v: CGFloat) -> Double { let v = Double(v); return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(n.redComponent) + 0.7152 * lin(n.greenComponent) + 0.0722 * lin(n.blueComponent)
+    }
+
+    static func averageLuminance(_ colors: [Color]) -> Double? {
+        let l = colors.compactMap(luminance)
+        return l.isEmpty ? nil : l.reduce(0, +) / Double(l.count)
+    }
+
+    /// White on dark bubbles, near-black on light ones.
+    static func readableText(on colors: [Color]) -> Color {
+        guard let l = averageLuminance(colors) else { return .white }
+        return (1.05) / (l + 0.05) >= (l + 0.05) / 0.0546 ? .white : Color(white: 0.08)
+    }
+
+    /// The theme's text colour if it contrasts enough with the bubble (WCAG ≥ 3:1), else black/white.
+    static func legible(_ text: Color?, on bubble: [Color]) -> Color {
+        guard let text, let lt = luminance(text), let lb = averageLuminance(bubble) else { return readableText(on: bubble) }
+        let ratio = (max(lt, lb) + 0.05) / (min(lt, lb) + 0.05)
+        return ratio >= 3 ? text : readableText(on: bubble)
+    }
+
+    static func hexList(_ l: [String]?) -> [Color]? {
+        let cs = (l ?? []).compactMap { hex($0) }
+        return cs.isEmpty ? nil : cs
+    }
+
+    /// Messenger's current default look (blue → purple).
+    static let messenger = ChatTheme(id: "", name: "Domyślny", colors: [hex(0x8A45FF), hex(0x0084FF)])
+
+    init(id: String, name: String, colors: [Color]) {
+        self.id = id
+        self.name = name
+        self.colors = colors
+    }
+
+    init(_ info: ThemeInfo, scheme: ColorScheme = .light) {
+        let style = (scheme == .dark ? (info.dark ?? info.light) : (info.light ?? info.dark))
+        let cs = ChatTheme.hexList(style?.outgoing) ?? ChatTheme.hexList(info.colors) ?? ChatTheme.messenger.colors
+        self.init(id: info.fbid, name: info.name, colors: cs)
+        outgoingText = ChatTheme.readableText(on: cs)
+        guard let st = style else { return }
+        outgoingText = ChatTheme.legible(ChatTheme.hex(st.outgoingText), on: cs)
+        incoming = ChatTheme.hexList(st.incoming)
+        incomingText = incoming.map { ChatTheme.legible(ChatTheme.hex(st.incomingText), on: $0) } ?? ChatTheme.hex(st.incomingText)
+        background = ChatTheme.hexList(st.background)
+        backgroundImage = (st.backgroundImage?.isEmpty == false) ? st.backgroundImage : nil
+        composer = ChatTheme.hex(st.composer)
+        composerInput = ChatTheme.hex(st.composerInput)
+        composerTint = ChatTheme.hex(st.composerTint)
+        titleBar = ChatTheme.hex(st.titleBar)
+        titleBarText = ChatTheme.hex(st.titleBarText)
+        titleBarTint = ChatTheme.hex(st.titleBarTint)
+        reactionPill = ChatTheme.hex(st.reactionPill)
+        secondaryText = ChatTheme.hex(st.secondaryText)
+    }
+
+    /// The theme to draw for a chat, given what Facebook told us.
+    static func from(_ s: RoomSettings?, scheme: ColorScheme) -> ChatTheme {
+        guard let s, !s.themeFbid.isEmpty else { return .messenger }
+        if let t = s.theme { return ChatTheme(t, scheme: scheme) }
+        if let c = hex(s.bubbleColor) { return ChatTheme(id: s.themeFbid, name: "Motyw", colors: [c]) }
+        return .messenger
+    }
+}
+
+// MARK: - Settings window
