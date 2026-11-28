@@ -894,3 +894,103 @@ func (e *Engine) renameThread(ctx context.Context, roomID id.RoomID, name string
 }
 
 // ---------- HTTP ----------
+
+func (e *Engine) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
+	if e.store.KVGet(r.Context(), "theme_catalog_ts") == "" {
+		go e.ensureThemeCatalog(e.br.BackgroundCtx)
+	}
+	s, err := e.roomSettings(r.Context(), roomParam(r))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s)
+}
+
+func (e *Engine) handleThemes(w http.ResponseWriter, r *http.Request) {
+	e.ensureThemeCatalog(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"themes": e.allThemes(r.Context())})
+}
+
+func taskResult(w http.ResponseWriter, err error) {
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+	} else {
+		writeJSON(w, http.StatusOK, map[string]any{})
+	}
+}
+
+func (e *Engine) handleSetTheme(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FBID string `json:"fbid"`
+	}
+	_ = readJSON(r, &req)
+	fbid, err := strconv.ParseInt(req.FBID, 10, 64)
+	if err != nil || fbid == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid theme"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 30*time.Second)
+	defer cancel()
+	taskResult(w, e.setTheme(ctx, roomParam(r), fbid))
+}
+
+func (e *Engine) handleSetEmoji(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Emoji string `json:"emoji"`
+	}
+	_ = readJSON(r, &req)
+	ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 30*time.Second)
+	defer cancel()
+	taskResult(w, e.setEmoji(ctx, roomParam(r), req.Emoji))
+}
+
+func (e *Engine) handleSetNickname(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		UserID   id.UserID `json:"user_id"`
+		Nickname string    `json:"nickname"`
+	}
+	_ = readJSON(r, &req)
+	ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 30*time.Second)
+	defer cancel()
+	taskResult(w, e.setNickname(ctx, roomParam(r), req.UserID, strings.TrimSpace(req.Nickname)))
+}
+
+func (e *Engine) handleRename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	_ = readJSON(r, &req)
+	ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 30*time.Second)
+	defer cancel()
+	taskResult(w, e.renameThread(ctx, roomParam(r), strings.TrimSpace(req.Name)))
+}
+
+// handleRoomMedia lists photos/videos (kind=media) or files (kind=files) of a chat, newest first.
+func (e *Engine) handleRoomMedia(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	types := "'m.image','m.video'"
+	if r.URL.Query().Get("kind") == "files" {
+		types = "'m.file','m.audio'"
+	}
+	beforeTS, _ := strconv.ParseInt(r.URL.Query().Get("before_ts"), 10, 64)
+	if beforeTS <= 0 {
+		beforeTS = 1 << 62
+	}
+	q := "SELECT " + eventCols + " FROM lm_event WHERE room_id=$1 AND rel_type='' AND redacted=0 AND type='m.room.message' AND ts<$2 AND json_extract(content, '$.msgtype') IN (" + types + ") ORDER BY ts DESC, seq DESC LIMIT 120"
+	evts, err := e.store.queryEvents(ctx, q, roomParam(r), beforeTS)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	pc := e.lm.newProfileCache(ctx, roomParam(r))
+	out := make([]*Message, 0, len(evts))
+	for _, ev := range evts {
+		if m := e.lm.cook(ctx, ev, nil, pc); m != nil && m.Media != nil {
+			out = append(out, m)
+		}
+	}
+	var oldest int64
+	_ = e.store.db.QueryRow(ctx, "SELECT COALESCE(MIN(ts), 0) FROM lm_event WHERE room_id=$1 AND type IN ('m.room.message','m.sticker')", roomParam(r)).Scan(&oldest)
+	writeJSON(w, http.StatusOK, map[string]any{"messages": out, "oldest_ts": oldest})
+}
