@@ -115,3 +115,111 @@ func init() {
 		FriendlyName: "MWPThreadThemeQuery_AllThemesQuery",
 	}
 }
+
+// fetchThemeCatalog downloads the list of themes Messenger offers in its theme picker.
+func (e *Engine) fetchThemeCatalog(ctx context.Context) error {
+	ul := e.login(ctx)
+	if ul == nil {
+		return errors.New("not logged in")
+	}
+	mc, ok := ul.Client.(*connector.MetaClient)
+	if !ok || mc.Client == nil {
+		return errors.New("not connected")
+	}
+	_, data, err := mc.Client.GetHTTP().MakeGraphQLRequest(ctx, "MWPThreadThemeQuery_AllThemesQuery", map[string]any{"version": "default"})
+	if err != nil {
+		return err
+	}
+	if i := strings.IndexByte(string(data), '{'); i > 0 {
+		data = data[i:]
+	}
+	var rawResp struct {
+		Data struct {
+			Themes []json.RawMessage `json:"messenger_thread_themes"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(data, &rawResp)
+	var resp struct {
+		Data struct {
+			Themes []struct {
+				ID                 json.Number `json:"id"`
+				AccessibilityLabel string      `json:"accessibility_label"`
+				GradientColors     []string    `json:"gradient_colors"`
+				FallbackColor      string      `json:"fallback_color"`
+				BackgroundAsset    *struct {
+					Image struct {
+						URI string `json:"uri"`
+					} `json:"image"`
+				} `json:"background_asset"`
+				IconAsset *struct {
+					Image struct {
+						URI string `json:"uri"`
+					} `json:"image"`
+				} `json:"icon_asset"`
+			} `json:"messenger_thread_themes"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(data, &resp); err != nil {
+		e.log.Debug().Str("body", truncate(string(data), 2000)).Msg("Unexpected theme catalog response")
+		return fmt.Errorf("parse themes: %w", err)
+	}
+	if len(resp.Data.Themes) == 0 {
+		e.log.Debug().Str("body", truncate(string(data), 2000)).Msg("Empty theme catalog response")
+		return errors.New("no themes returned")
+	}
+	for i, t := range resp.Data.Themes {
+		fbid, err := t.ID.Int64()
+		if err != nil || fbid == 0 {
+			continue
+		}
+		var colors []int64
+		for _, c := range t.GradientColors {
+			if v, ok := parseHexColor(c); ok {
+				colors = append(colors, v)
+			}
+		}
+		fallback, _ := parseHexColor(t.FallbackColor)
+		if fallback == 0 && len(colors) > 0 {
+			fallback = colors[0]
+		}
+		icon := ""
+		if t.IconAsset != nil {
+			icon = t.IconAsset.Image.URI
+		}
+		bg := ""
+		if t.BackgroundAsset != nil {
+			bg = t.BackgroundAsset.Image.URI
+		}
+		_, _ = e.store.db.Exec(ctx, `INSERT INTO lm_theme (fbid, name, fallback_color, icon_url, background_url, deprecated, sort_idx) VALUES ($1, $2, $3, $4, $5, 0, $6)
+			ON CONFLICT (fbid) DO UPDATE SET name=excluded.name, fallback_color=excluded.fallback_color, icon_url=excluded.icon_url,
+				background_url=excluded.background_url, deprecated=0, sort_idx=excluded.sort_idx`,
+			fbid, t.AccessibilityLabel, fallback, icon, bg, i)
+		if i < len(rawResp.Data.Themes) {
+			_, _ = e.store.db.Exec(ctx, "UPDATE lm_theme SET raw=$1 WHERE fbid=$2", string(rawResp.Data.Themes[i]), fbid)
+		}
+		if len(colors) > 0 {
+			_, _ = e.store.db.Exec(ctx, "DELETE FROM lm_theme_gradient WHERE fbid=$1", fbid)
+			for j, c := range colors {
+				_, _ = e.store.db.Exec(ctx, "INSERT INTO lm_theme_gradient (fbid, idx, color) VALUES ($1, $2, $3)", fbid, j, c)
+			}
+		}
+	}
+	e.store.KVSet(ctx, "theme_catalog_ts", strconv.FormatInt(time.Now().Unix(), 10))
+	e.log.Info().Int("count", len(resp.Data.Themes)).Msg("Fetched Messenger theme catalog")
+	e.lm.hub.Emit("themes_changed", map[string]any{})
+	return nil
+}
+
+func (e *Engine) ensureThemeCatalog(ctx context.Context) {
+	ts, _ := strconv.ParseInt(e.store.KVGet(ctx, "theme_catalog_ts"), 10, 64)
+	if time.Since(time.Unix(ts, 0)) < 24*time.Hour {
+		return
+	}
+	if !e.themeFetch.TryLock() {
+		return
+	}
+	defer e.themeFetch.Unlock()
+	if err := e.fetchThemeCatalog(ctx); err != nil {
+		e.log.Warn().Err(err).Msg("Failed to fetch theme catalog")
+	}
+}
