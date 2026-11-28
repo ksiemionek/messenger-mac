@@ -223,3 +223,108 @@ func (e *Engine) ensureThemeCatalog(ctx context.Context) {
 		e.log.Warn().Err(err).Msg("Failed to fetch theme catalog")
 	}
 }
+
+func parseHexColor(s string) (int64, bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, 16, 64)
+	if err != nil {
+		return 0, false
+	}
+	return int64(v & 0xFFFFFF), true
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// ---------- incoming LightSpeed tables ----------
+
+func (e *Engine) onTable(ctx context.Context, login *bridgev2.UserLogin, tbl *table.LSTable) {
+	changed := map[string]struct{}{}
+	db := e.store.db
+	setThread := func(key int64, theme int64, emoji string, bubble int64, full bool) {
+		k := strconv.FormatInt(key, 10)
+		if full {
+			_, _ = db.Exec(ctx, `INSERT INTO lm_thread (thread_key, theme_fbid, custom_emoji, bubble_color) VALUES ($1, $2, $3, $4)
+				ON CONFLICT (thread_key) DO UPDATE SET theme_fbid=excluded.theme_fbid, custom_emoji=excluded.custom_emoji, bubble_color=excluded.bubble_color`,
+				k, theme, emoji, bubble)
+		} else {
+			_, _ = db.Exec(ctx, `INSERT INTO lm_thread (thread_key, theme_fbid) VALUES ($1, $2)
+				ON CONFLICT (thread_key) DO UPDATE SET theme_fbid=excluded.theme_fbid`, k, theme)
+		}
+		changed[k] = struct{}{}
+	}
+	for _, t := range tbl.LSDeleteThenInsertThread {
+		setThread(t.ThreadKey, t.ThemeFbid, t.CustomEmoji, t.OutgoingBubbleColor, true)
+	}
+	for _, t := range tbl.LSUpdateOrInsertThread {
+		setThread(t.ThreadKey, t.ThemeFbid, t.CustomEmoji, t.OutgoingBubbleColor, t.ThemeFbid != 0 || t.CustomEmoji != "")
+	}
+	for _, t := range tbl.LSUpdateThreadTheme {
+		e.log.Debug().Int64("thread", t.ThreadKey).Int64("u1", t.Unknown1).Int64("u2", t.Unknown2).Any("unrec", t.Unrecognized).Msg("Thread theme update")
+		if t.Unknown1 > 1000 {
+			setThread(t.ThreadKey, t.Unknown1, "", 0, false)
+		}
+	}
+	for _, th := range tbl.LSUpsertTheme {
+		_, _ = db.Exec(ctx, `INSERT INTO lm_theme (fbid, name, fallback_color, icon_url, background_url, deprecated) VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (fbid) DO UPDATE SET name=excluded.name, fallback_color=excluded.fallback_color, icon_url=excluded.icon_url,
+				background_url=excluded.background_url, deprecated=excluded.deprecated`,
+			th.Fbid, th.AccessibilityLabel, th.FallbackColor, th.IconUrl, th.BackgroundUrl, th.IsDeprecated)
+		if raw, err := json.Marshal(map[string]any{"ls": th}); err == nil {
+			_, _ = db.Exec(ctx, "UPDATE lm_theme SET raw=$1 WHERE fbid=$2 AND (raw='' OR raw LIKE '{\"ls\":%')", string(raw), th.Fbid)
+		}
+	}
+	for _, g := range tbl.LSUpsertGradientColor {
+		_, _ = db.Exec(ctx, `INSERT INTO lm_theme_color (fbid, type, idx, color) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (fbid, type, idx) DO UPDATE SET color=excluded.color`, g.ThemeFbid, g.Type, g.GradientIndex, g.Color)
+	}
+	if len(tbl.LSUpsertTheme) > 0 || len(tbl.LSUpsertGradientColor) > 0 {
+		e.log.Debug().Int("themes", len(tbl.LSUpsertTheme)).Int("gradients", len(tbl.LSUpsertGradientColor)).Msg("Received theme definitions")
+		e.lm.hub.Emit("themes_changed", map[string]any{})
+	}
+	for _, p := range tbl.LSAddParticipantIdToGroupThread {
+		k := strconv.FormatInt(p.ThreadKey, 10)
+		c := strconv.FormatInt(p.ContactId, 10)
+		if p.Nickname != "" {
+			_, _ = db.Exec(ctx, `INSERT INTO lm_nickname (thread_key, contact_id, nickname) VALUES ($1, $2, $3)
+				ON CONFLICT (thread_key, contact_id) DO UPDATE SET nickname=excluded.nickname`, k, c, p.Nickname)
+		} else {
+			_, _ = db.Exec(ctx, `DELETE FROM lm_nickname WHERE thread_key=$1 AND contact_id=$2`, k, c)
+		}
+		changed[k] = struct{}{}
+	}
+	if len(tbl.LSDeleteThenInsertThread) > 0 {
+		e.store.KVSet(ctx, "thread_props_synced", "1")
+	}
+	for k := range changed {
+		for _, room := range e.roomsForThreadKey(ctx, k) {
+			e.lm.hub.Emit("room_settings", map[string]any{"room_id": room})
+		}
+	}
+}
+
+func (e *Engine) roomsForThreadKey(ctx context.Context, key string) []id.RoomID {
+	rows, err := e.store.db.Query(ctx, `SELECT mxid FROM portal WHERE mxid IS NOT NULL AND mxid<>'' AND
+		(id=$1 OR CAST(json_extract(metadata, '$.fb_thread_key') AS TEXT)=$2)`, key, key)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []id.RoomID
+	for rows.Next() {
+		var r string
+		if rows.Scan(&r) == nil {
+			out = append(out, id.RoomID(r))
+		}
+	}
+	return out
+}
+
+// ---------- room settings ----------
