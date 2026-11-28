@@ -780,3 +780,117 @@ func (e *Engine) handleThemeAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- outgoing tasks ----------
+
+type rawTask struct {
+	label   string
+	queue   string
+	payload map[string]any
+}
+
+func (t *rawTask) GetLabel() string             { return t.label }
+func (t *rawTask) Create() (any, string)        { return t.payload, t.queue }
+func (t *rawTask) MarshalJSON() ([]byte, error) { return json.Marshal(t.payload) }
+
+func (e *Engine) runTask(ctx context.Context, ref *threadRef, t *rawTask) error {
+	if ref.client == nil || ref.client.Client == nil {
+		return errors.New("not connected to Messenger")
+	}
+	resp, err := ref.client.Client.ExecuteTasks(ctx, t)
+	if err != nil {
+		return err
+	}
+	if resp != nil {
+		e.onTable(ctx, ref.client.UserLogin, resp)
+	}
+	return nil
+}
+
+func (e *Engine) setTheme(ctx context.Context, roomID id.RoomID, fbid int64) error {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	err = e.runTask(ctx, ref, &rawTask{label: "43", queue: "thread_theme", payload: map[string]any{
+		"thread_key": ref.key, "theme_fbid": fbid, "source": nil, "sync_group": ref.syncGroup, "payload": nil,
+	}})
+	if err != nil {
+		return err
+	}
+	_, _ = e.store.db.Exec(ctx, `INSERT INTO lm_thread (thread_key, theme_fbid) VALUES ($1, $2)
+		ON CONFLICT (thread_key) DO UPDATE SET theme_fbid=excluded.theme_fbid`, strconv.FormatInt(ref.key, 10), fbid)
+	e.lm.hub.Emit("room_settings", map[string]any{"room_id": roomID})
+	return nil
+}
+
+func (e *Engine) setEmoji(ctx context.Context, roomID id.RoomID, emoji string) error {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	err = e.runTask(ctx, ref, &rawTask{label: "100003", queue: "thread_quick_reaction", payload: map[string]any{
+		"thread_key": ref.key, "custom_emoji": emoji, "sync_group": ref.syncGroup,
+	}})
+	if err != nil {
+		return err
+	}
+	_, _ = e.store.db.Exec(ctx, `INSERT INTO lm_thread (thread_key, custom_emoji) VALUES ($1, $2)
+		ON CONFLICT (thread_key) DO UPDATE SET custom_emoji=excluded.custom_emoji`, strconv.FormatInt(ref.key, 10), emoji)
+	e.lm.hub.Emit("room_settings", map[string]any{"room_id": roomID})
+	return nil
+}
+
+func (e *Engine) setNickname(ctx context.Context, roomID id.RoomID, userID id.UserID, nickname string) error {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	var contact string
+	if userID == meMXID {
+		if ul := e.login(ctx); ul != nil {
+			contact = string(ul.ID)
+		}
+	} else if nid, ok := e.lm.ParseGhostMXID(userID); ok {
+		contact = string(nid)
+	}
+	contactID, _ := strconv.ParseInt(contact, 10, 64)
+	if contactID == 0 {
+		return errors.New("unknown user")
+	}
+	err = e.runTask(ctx, ref, &rawTask{label: "44", queue: "thread_participant_nickname", payload: map[string]any{
+		"thread_key": ref.key, "contact_id": contactID, "nickname": nickname, "sync_group": ref.syncGroup,
+	}})
+	if err != nil {
+		return err
+	}
+	k := strconv.FormatInt(ref.key, 10)
+	if nickname == "" {
+		_, _ = e.store.db.Exec(ctx, `DELETE FROM lm_nickname WHERE thread_key=$1 AND contact_id=$2`, k, contact)
+	} else {
+		_, _ = e.store.db.Exec(ctx, `INSERT INTO lm_nickname (thread_key, contact_id, nickname) VALUES ($1, $2, $3)
+			ON CONFLICT (thread_key, contact_id) DO UPDATE SET nickname=excluded.nickname`, k, contact, nickname)
+	}
+	e.lm.hub.Emit("room_settings", map[string]any{"room_id": roomID})
+	return nil
+}
+
+func (e *Engine) setMuteRemote(ctx context.Context, roomID id.RoomID, until int64) error {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	return e.runTask(ctx, ref, &rawTask{label: "144", queue: strconv.FormatInt(ref.key, 10), payload: map[string]any{
+		"thread_key": ref.key, "mailbox_type": 0, "mute_expire_time_ms": until, "sync_group": ref.syncGroup,
+	}})
+}
+
+func (e *Engine) renameThread(ctx context.Context, roomID id.RoomID, name string) error {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	return e.runTask(ctx, ref, &rawTask{label: "32", queue: strconv.FormatInt(ref.key, 10), payload: map[string]any{
+		"thread_key": ref.key, "thread_name": name, "sync_group": ref.syncGroup,
+	}})
+}
+
+// ---------- HTTP ----------
