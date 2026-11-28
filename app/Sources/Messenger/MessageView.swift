@@ -522,3 +522,24 @@ struct FileBubble: View {
         }
     }
 }
+
+/// Bubble fill whose gradient spans the visible chat area instead of each bubble, so like in Messenger
+/// one colour sweep sits behind all messages and bubbles change colour as they scroll through it.
+struct ViewportGradient<S: Shape>: View {
+    let colors: [Color]
+    let shape: S
+
+    var body: some View {
+        if colors.count < 2 {
+            shape.fill(colors.first ?? .mxBlue)
+        } else {
+            GeometryReader { geo in
+                let viewport = geo.bounds(of: .scrollView) ?? CGRect(origin: .zero, size: geo.size)
+                LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+                    .frame(width: geo.size.width, height: max(viewport.height, geo.size.height))
+                    .offset(y: viewport.minY)
+            }
+            .clipShape(shape)
+        }
+    }
+}

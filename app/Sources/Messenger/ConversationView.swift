@@ -386,3 +386,44 @@ struct ZoomableImage: NSViewRepresentable {
         }
     }
 }
+
+/// Chat wallpaper from the Messenger theme: picture, gradient or nothing.
+struct ThemeBackground: View {
+    let theme: ChatTheme
+
+    var body: some View {
+        ZStack {
+            if let bg = theme.background, !bg.isEmpty {
+                LinearGradient(colors: bg.count == 1 ? [bg[0], bg[0]] : bg, startPoint: .top, endPoint: .bottom)
+            }
+            if let img = theme.backgroundImage {
+                ThemeImage(path: img)
+            }
+        }
+        .clipped()
+        .allowsHitTesting(false)
+    }
+}
+
+/// Image that stays invisible until loaded (no grey placeholder), for theme art.
+struct ThemeImage: View {
+    let path: String
+    var contentMode: ContentMode = .fill
+    @State private var image: NSImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+            }
+        }
+        .task(id: path) {
+            guard let url = Engine.shared.mediaURL(path) else { return }
+            image = await ImageCache.shared.load(url, maxPoint: 1400)
+        }
+    }
+}

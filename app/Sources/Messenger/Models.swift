@@ -162,3 +162,50 @@ struct EngineStatus: Decodable {
     var loginInProgress: Bool
     var sessionEnded: Bool?
 }
+
+struct ThemeStyle: Codable, Hashable {
+    var outgoing: [String]
+    var outgoingText: String?
+    var incoming: [String]?
+    var incomingText: String?
+    var background: [String]?
+    var backgroundImage: String?
+    var composer: String?
+    var composerInput: String?
+    var composerTint: String?
+    var titleBar: String?
+    var titleBarText: String?
+    var titleBarTint: String?
+    var reactionPill: String?
+    var secondaryText: String?
+}
+
+struct ThemeInfo: Codable, Hashable, Identifiable {
+    var fbid: String
+    var name: String
+    var colors: [String]
+    var builtin: Bool?
+    var iconUrl: String?
+    var light: ThemeStyle?
+    var dark: ThemeStyle?
+    var id: String { fbid }
+}
+
+struct ThemesResponse: Decodable { var themes: [ThemeInfo] }
+
+struct Nickname: Codable, Hashable {
+    var userId: String
+    var nickname: String
+}
+
+struct RoomSettings: Codable, Hashable {
+    var themeFbid: String
+    var theme: ThemeInfo?
+    var customEmoji: String
+    var bubbleColor: String?
+    var nicknames: [Nickname]
+    var canRename: Bool
+    var encrypted: Bool
+    var profileUrl: String?
+    var threadUrl: String?
+}
