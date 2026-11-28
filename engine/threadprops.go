@@ -328,3 +328,209 @@ func (e *Engine) roomsForThreadKey(ctx context.Context, key string) []id.RoomID 
 }
 
 // ---------- room settings ----------
+
+type threadRef struct {
+	portal    *bridgev2.Portal
+	key       int64
+	syncGroup int64
+	client    *connector.MetaClient
+}
+
+func (e *Engine) threadFor(ctx context.Context, roomID id.RoomID) (*threadRef, error) {
+	portal, err := e.br.GetPortalByMXID(ctx, roomID)
+	if err != nil || portal == nil {
+		return nil, errors.New("chat not found")
+	}
+	ref := &threadRef{portal: portal, key: metaid.ParseFBPortalID(portal.ID), syncGroup: 1}
+	if meta, ok := portal.Metadata.(*metaid.PortalMetadata); ok && meta.ThreadType.IsWhatsApp() && meta.FBThreadKey != 0 {
+		ref.key = meta.FBThreadKey
+		ref.syncGroup = 95
+	}
+	if ul := e.login(ctx); ul != nil {
+		ref.client, _ = ul.Client.(*connector.MetaClient)
+	}
+	return ref, nil
+}
+
+type Nickname struct {
+	UserID   string `json:"user_id"`
+	Nickname string `json:"nickname"`
+}
+
+type RoomSettings struct {
+	ThemeFBID   string     `json:"theme_fbid"`
+	Theme       *ThemeInfo `json:"theme,omitempty"`
+	CustomEmoji string     `json:"custom_emoji"`
+	BubbleColor string     `json:"bubble_color,omitempty"`
+	Nicknames   []Nickname `json:"nicknames"`
+	CanRename   bool       `json:"can_rename"`
+	Encrypted   bool       `json:"encrypted"`
+	ProfileURL  string     `json:"profile_url,omitempty"`
+	ThreadURL   string     `json:"thread_url,omitempty"`
+}
+
+func (e *Engine) roomSettings(ctx context.Context, roomID id.RoomID) (*RoomSettings, error) {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	key := strconv.FormatInt(ref.key, 10)
+	out := &RoomSettings{Nicknames: []Nickname{}}
+	var theme, bubble int64
+	_ = e.store.db.QueryRow(ctx, "SELECT theme_fbid, custom_emoji, bubble_color FROM lm_thread WHERE thread_key=$1", key).
+		Scan(&theme, &out.CustomEmoji, &bubble)
+	if theme != 0 {
+		out.ThemeFBID = strconv.FormatInt(theme, 10)
+		out.Theme = e.themeByID(ctx, theme)
+	}
+	if bubble != 0 {
+		out.BubbleColor = argbHex(bubble)
+	}
+	myID := ""
+	if ul := e.login(ctx); ul != nil {
+		myID = string(ul.ID)
+	}
+	rows, err := e.store.db.Query(ctx, "SELECT contact_id, nickname FROM lm_nickname WHERE thread_key=$1", key)
+	if err == nil {
+		for rows.Next() {
+			var c, n string
+			if rows.Scan(&c, &n) == nil {
+				uid := ghostMXIDString(c)
+				if c == myID {
+					uid = string(meMXID)
+				}
+				out.Nicknames = append(out.Nicknames, Nickname{uid, n})
+			}
+		}
+		rows.Close()
+	}
+	meta, _ := ref.portal.Metadata.(*metaid.PortalMetadata)
+	if meta != nil {
+		out.Encrypted = meta.ThreadType.IsWhatsApp()
+	}
+	isDM := ref.portal.OtherUserID != ""
+	out.CanRename = !isDM
+	if isDM {
+		out.ProfileURL = "https://www.facebook.com/" + string(ref.portal.OtherUserID)
+	}
+	out.ThreadURL = "https://www.facebook.com/messages/t/" + key
+	if out.Encrypted {
+		out.ThreadURL = "https://www.facebook.com/messages/e2ee/t/" + string(ref.portal.ID)
+	}
+	return out, nil
+}
+
+func ghostMXIDString(contactID string) string {
+	return "@fb_" + contactID + ":" + serverName
+}
+
+func (e *Engine) themeByID(ctx context.Context, fbid int64) *ThemeInfo {
+	s := strconv.FormatInt(fbid, 10)
+	for _, t := range e.themes(ctx, true) {
+		if t.FBID == s || slices.Contains(t.AltIDs, s) {
+			t := t
+			return &t
+		}
+	}
+	return nil
+}
+
+func (e *Engine) allThemes(ctx context.Context) []ThemeInfo { return e.themes(ctx, false) }
+
+func (e *Engine) themes(ctx context.Context, includeHidden bool) []ThemeInfo {
+	out := make([]ThemeInfo, 0, len(builtinThemes)+64)
+	idx := map[string]int{}
+	hasCatalog := e.store.KVGet(ctx, "theme_catalog_ts") != ""
+	if !hasCatalog || includeHidden {
+		for _, t := range builtinThemes {
+			t.Builtin = true
+			t.Light = &ThemeStyle{Outgoing: t.Colors}
+			idx[t.FBID] = len(out)
+			out = append(out, t)
+		}
+	}
+	grads := map[int64][]string{}
+	if rows, err := e.store.db.Query(ctx, "SELECT fbid, color FROM lm_theme_gradient ORDER BY fbid, idx"); err == nil {
+		for rows.Next() {
+			var f, c int64
+			if rows.Scan(&f, &c) == nil {
+				grads[f] = append(grads[f], argbHex(c))
+			}
+		}
+		rows.Close()
+	}
+	typed := map[int64]map[int64][]string{}
+	if rows, err := e.store.db.Query(ctx, "SELECT fbid, type, color FROM lm_theme_color ORDER BY fbid, type, idx"); err == nil {
+		for rows.Next() {
+			var f, ty, c int64
+			if rows.Scan(&f, &ty, &c) == nil {
+				if typed[f] == nil {
+					typed[f] = map[int64][]string{}
+				}
+				typed[f][ty] = append(typed[f][ty], argbHex(c))
+			}
+		}
+		rows.Close()
+	}
+	// LightSpeed themes come as separate light/dark rows sharing a name; the dark one is marked deprecated.
+	darkByName := map[string]*ThemeInfo{}
+	if rows, err := e.store.db.Query(ctx, "SELECT fbid, name, raw FROM lm_theme WHERE deprecated=1 AND raw LIKE '{\"ls\":%'"); err == nil {
+		for rows.Next() {
+			var f int64
+			var name, raw string
+			if rows.Scan(&f, &name, &raw) == nil {
+				var t ThemeInfo
+				if e.parseLSTheme(raw, typed[f], &t) && t.Light != nil {
+					darkByName[name] = &t
+				}
+			}
+		}
+		rows.Close()
+	}
+	rows, err := e.store.db.Query(ctx, "SELECT fbid, name, fallback_color, icon_url, background_url, deprecated, raw FROM lm_theme ORDER BY sort_idx, fbid")
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f, fallback int64
+		var name, icon, bg, raw string
+		var deprecated bool
+		if rows.Scan(&f, &name, &fallback, &icon, &bg, &deprecated, &raw) != nil {
+			continue
+		}
+		s := strconv.FormatInt(f, 10)
+		var t ThemeInfo
+		if raw != "" && e.parseCatalogTheme(raw, &t) {
+			// rich definition from the theme catalog
+		} else if raw != "" && e.parseLSTheme(raw, typed[f], &t) {
+			// definition from a LightSpeed sync table (e.g. custom AI themes)
+			if d := darkByName[name]; d != nil && !deprecated && t.Dark == nil {
+				t.Dark = d.Light
+			}
+		} else {
+			colors := grads[f]
+			if len(colors) == 0 && fallback != 0 {
+				colors = []string{argbHex(fallback)}
+			}
+			t = ThemeInfo{FBID: s, Colors: colors, IconURL: e.assetPath(icon)}
+			t.Light = &ThemeStyle{Outgoing: colors, BackgroundImage: e.assetPath(bg)}
+		}
+		if name != "" {
+			t.Name = strings.TrimSuffix(name, " theme")
+		}
+		if t.Name == "" {
+			t.Name = "Motyw"
+		}
+		if i, ok := idx[s]; ok {
+			t.Builtin = out[i].Builtin
+			out[i] = t
+			continue
+		}
+		if !includeHidden && (deprecated || len(t.Colors) == 0) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
