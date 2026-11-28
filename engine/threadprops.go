@@ -534,3 +534,249 @@ func (e *Engine) themes(ctx context.Context, includeHidden bool) []ThemeInfo {
 	}
 	return out
 }
+
+type ThemeStyle struct {
+	Outgoing        []string `json:"outgoing"`
+	OutgoingText    string   `json:"outgoing_text,omitempty"`
+	Incoming        []string `json:"incoming,omitempty"`
+	IncomingText    string   `json:"incoming_text,omitempty"`
+	Background      []string `json:"background,omitempty"`
+	BackgroundImage string   `json:"background_image,omitempty"`
+	Composer        string   `json:"composer,omitempty"`
+	ComposerInput   string   `json:"composer_input,omitempty"`
+	ComposerTint    string   `json:"composer_tint,omitempty"`
+	TitleBar        string   `json:"title_bar,omitempty"`
+	TitleBarText    string   `json:"title_bar_text,omitempty"`
+	TitleBarTint    string   `json:"title_bar_tint,omitempty"`
+	ReactionPill    string   `json:"reaction_pill,omitempty"`
+	SecondaryText   string   `json:"secondary_text,omitempty"`
+}
+
+type rawAsset struct {
+	Image struct {
+		URI string `json:"uri"`
+	} `json:"image"`
+}
+
+type rawTheme struct {
+	ID                           json.Number `json:"id"`
+	AccessibilityLabel           string      `json:"accessibility_label"`
+	AppColorMode                 string      `json:"app_color_mode"`
+	GradientColors               []string    `json:"gradient_colors"`
+	FallbackColor                string      `json:"fallback_color"`
+	MessageTextColor             string      `json:"message_text_color"`
+	InboundMessageGradientColors []string    `json:"inbound_message_gradient_colors"`
+	InboundMessageTextColor      string      `json:"inbound_message_text_color"`
+	BackgroundGradientColors     []string    `json:"background_gradient_colors"`
+	BackgroundAsset              *rawAsset   `json:"background_asset"`
+	IconAsset                    *rawAsset   `json:"icon_asset"`
+	ComposerBackgroundColor      string      `json:"composer_background_color"`
+	ComposerInputBackgroundColor string      `json:"composer_input_background_color"`
+	ComposerTintColor            string      `json:"composer_tint_color"`
+	TitleBarBackgroundColor      string      `json:"title_bar_background_color"`
+	TitleBarTextColor            string      `json:"title_bar_text_color"`
+	TitleBarButtonTintColor      string      `json:"title_bar_button_tint_color"`
+	ReactionPillBackgroundColor  string      `json:"reaction_pill_background_color"`
+	SecondaryTextColor           string      `json:"secondary_text_color"`
+	AlternativeThemes            []rawTheme  `json:"alternative_themes"`
+}
+
+// colorStr turns Facebook's AARRGGBB into #RRGGBB (or #AARRGGBB when translucent).
+func colorStr(c string) string {
+	c = strings.TrimPrefix(strings.TrimSpace(c), "#")
+	switch len(c) {
+	case 6:
+		return "#" + strings.ToUpper(c)
+	case 8:
+		if strings.EqualFold(c[:2], "FF") {
+			return "#" + strings.ToUpper(c[2:])
+		}
+		return "#" + strings.ToUpper(c)
+	}
+	return ""
+}
+
+func colorList(cs []string) []string {
+	out := make([]string, 0, len(cs))
+	for _, c := range cs {
+		if v := colorStr(c); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (e *Engine) styleOf(r *rawTheme) *ThemeStyle {
+	st := &ThemeStyle{
+		Outgoing:      colorList(r.GradientColors),
+		OutgoingText:  colorStr(r.MessageTextColor),
+		Incoming:      colorList(r.InboundMessageGradientColors),
+		IncomingText:  colorStr(r.InboundMessageTextColor),
+		Background:    colorList(r.BackgroundGradientColors),
+		Composer:      colorStr(r.ComposerBackgroundColor),
+		ComposerInput: colorStr(r.ComposerInputBackgroundColor),
+		ComposerTint:  colorStr(r.ComposerTintColor),
+		TitleBar:      colorStr(r.TitleBarBackgroundColor),
+		TitleBarText:  colorStr(r.TitleBarTextColor),
+		TitleBarTint:  colorStr(r.TitleBarButtonTintColor),
+		ReactionPill:  colorStr(r.ReactionPillBackgroundColor),
+		SecondaryText: colorStr(r.SecondaryTextColor),
+	}
+	if len(st.Outgoing) == 0 {
+		if c := colorStr(r.FallbackColor); c != "" {
+			st.Outgoing = []string{c}
+		}
+	}
+	if r.BackgroundAsset != nil {
+		st.BackgroundImage = e.assetPath(r.BackgroundAsset.Image.URI)
+	}
+	return st
+}
+
+func (e *Engine) parseCatalogTheme(raw string, t *ThemeInfo) bool {
+	var r rawTheme
+	if json.Unmarshal([]byte(raw), &r) != nil || r.ID == "" {
+		return false
+	}
+	t.FBID = string(r.ID)
+	t.Name = r.AccessibilityLabel
+	main := e.styleOf(&r)
+	if r.AppColorMode == "DARK" {
+		t.Dark = main
+	} else {
+		t.Light = main
+	}
+	t.Colors = main.Outgoing
+	if r.IconAsset != nil {
+		t.IconURL = e.assetPath(r.IconAsset.Image.URI)
+	}
+	for i := range r.AlternativeThemes {
+		alt := &r.AlternativeThemes[i]
+		t.AltIDs = append(t.AltIDs, string(alt.ID))
+		if alt.AppColorMode == "DARK" && t.Dark == nil {
+			t.Dark = e.styleOf(alt)
+		} else if alt.AppColorMode != "DARK" && t.Light == nil {
+			t.Light = e.styleOf(alt)
+		}
+	}
+	return true
+}
+
+func argbStr(c int64) string {
+	if c == 0 {
+		return ""
+	}
+	return colorStr(fmt.Sprintf("%08X", uint32(c)))
+}
+
+func (e *Engine) parseLSTheme(raw string, typed map[int64][]string, t *ThemeInfo) bool {
+	var w struct {
+		LS *table.LSUpsertTheme `json:"ls"`
+	}
+	if json.Unmarshal([]byte(raw), &w) != nil || w.LS == nil {
+		return false
+	}
+	th := w.LS
+	t.FBID = strconv.FormatInt(th.Fbid, 10)
+	t.Name = th.AccessibilityLabel
+	t.IconURL = e.assetPath(th.IconUrl)
+	colors := typed[0]
+	if len(colors) == 0 && th.FallbackColor != 0 {
+		colors = []string{argbStr(th.FallbackColor)}
+	}
+	t.Colors = colors
+	st := &ThemeStyle{
+		Outgoing:        colors,
+		OutgoingText:    argbStr(th.MessageTextColor),
+		IncomingText:    argbStr(th.IncomingMessageTextColor),
+		BackgroundImage: e.assetPath(th.BackgroundUrl),
+		Composer:        argbStr(th.ComposerBackgroundColor),
+		ComposerInput:   argbStr(th.ComposerInputBackgroundColor),
+		ComposerTint:    argbStr(th.ComposerTintColor),
+		TitleBar:        argbStr(th.TitlebarBackgroundColor),
+		TitleBarText:    argbStr(th.TitlebarTextColor),
+		TitleBarTint:    argbStr(th.TitlebarButtonTintColor),
+		SecondaryText:   argbStr(th.SecondaryTextColor),
+	}
+	st.Incoming = typed[1]
+	if len(st.Incoming) == 0 {
+		if q := argbStr(th.QuotedIncomingMessageBubbleColor); q != "" {
+			st.Incoming = []string{q}
+		}
+	}
+	st.Background = typed[2]
+	t.Light = st
+	return true
+}
+
+// ---------- theme images (cached on disk; Facebook's signed URLs expire) ----------
+
+func (e *Engine) assetPath(uri string) string {
+	if !strings.HasPrefix(uri, "https://") {
+		return ""
+	}
+	sum := sha1.Sum([]byte(assetKeySource(uri)))
+	key := hex.EncodeToString(sum[:10])
+	e.assets.Store(key, uri)
+	return "/theme-asset/" + key
+}
+
+// assetKeySource drops the signature part of the query so the cache key survives URL re-signing,
+// but keeps the size/transform parameter (icons and wallpapers can share a path).
+func assetKeySource(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return uri
+	}
+	return u.Host + u.Path + "|" + u.Query().Get("stp")
+}
+
+func (e *Engine) handleThemeAsset(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if len(key) != 20 || strings.ContainsAny(key, "./") {
+		http.Error(w, "bad key", http.StatusBadRequest)
+		return
+	}
+	dir := filepath.Join(e.lm.mediaDir, "themes")
+	path := filepath.Join(dir, key)
+	if _, err := os.Stat(path); err != nil {
+		v, ok := e.assets.Load(key)
+		if !ok {
+			e.themes(r.Context(), true) // repopulate the key → URL map after a restart
+			v, ok = e.assets.Load(key)
+		}
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		u, err := url.Parse(v.(string))
+		if err != nil || !strings.HasSuffix(u.Hostname(), ".fbcdn.net") {
+			http.Error(w, "bad url", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			http.Error(w, resp.Status, http.StatusBadGateway)
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.WriteFile(path, data, 0o600)
+	}
+	w.Header().Set("Cache-Control", "max-age=86400")
+	http.ServeFile(w, r, path)
+}
+
+// ---------- outgoing tasks ----------
