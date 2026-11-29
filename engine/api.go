@@ -611,3 +611,79 @@ func (e *Engine) handleMute(w http.ResponseWriter, r *http.Request) {
 	e.lm.hub.Emit("room_changed", map[string]any{"room_id": roomParam(r)})
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
+
+func (e *Engine) handleBackfill(w http.ResponseWriter, r *http.Request) {
+	ctx := e.br.BackgroundCtx
+	roomID := roomParam(r)
+	portal, err := e.br.GetPortalByMXID(ctx, roomID)
+	if err != nil || portal == nil {
+		writeErr(w, http.StatusNotFound, errors.New("portal not found"))
+		return
+	}
+	ul := e.login(ctx)
+	if ul == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("not logged in"))
+		return
+	}
+	task, _ := e.br.DB.BackfillTask.GetNextForPortal(ctx, portal.PortalKey, false)
+	if task == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"done": true})
+		return
+	}
+	done := make(chan error, 1)
+	e.br.WakeupBackfillQueue(&bridgev2.ManualBackfill{
+		Source: ul, Portal: portal, RequestCtx: r.Context(),
+		DoneCallback: func(err error) { done <- err },
+	})
+	select {
+	case err = <-done:
+	case <-time.After(45 * time.Second):
+		err = errors.New("timeout")
+	case <-r.Context().Done():
+		return
+	}
+	next, _ := e.br.DB.BackfillTask.GetNextForPortal(ctx, portal.PortalKey, false)
+	resp := map[string]any{"done": next == nil}
+	var oldest int64
+	_ = e.store.db.QueryRow(ctx, "SELECT COALESCE(MIN(ts), 0) FROM lm_event WHERE room_id=$1 AND type IN ('m.room.message','m.sticker')", roomID).Scan(&oldest)
+	resp["oldest_ts"] = oldest
+	if err != nil {
+		resp["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// ---------- websocket ----------
+
+func (e *Engine) handleWS(w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	ch := e.lm.hub.Subscribe()
+	defer e.lm.hub.Unsubscribe(ch)
+	ctx := c.CloseRead(r.Context())
+	ping := time.NewTicker(30 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case msg := <-ch:
+			wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err = c.Write(wctx, websocket.MessageText, msg)
+			cancel()
+			if err != nil {
+				return
+			}
+		case <-ping.C:
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err = c.Ping(pctx)
+			cancel()
+			if err != nil {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
