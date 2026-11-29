@@ -279,3 +279,136 @@ struct RowButtonStyle: ButtonStyle {
 }
 
 // MARK: - Themes
+
+struct ThemePickerPage: View {
+    let conv: ConversationModel
+    @Environment(AppModel.self) private var app
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                preview
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 14) {
+                    ForEach(app.themes) { t in
+                        let ct = ChatTheme(t, scheme: scheme)
+                        let selected = conv.settings?.themeFbid == t.fbid
+                        Button { conv.setTheme(t) } label: {
+                            VStack(spacing: 6) {
+                                ThemeIcon(theme: ct, iconURL: t.iconUrl, size: 44)
+                                    .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0), lineWidth: 2.5).padding(-5))
+                                Text(t.name).font(.caption).lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 4)
+                Text("Motyw zmienia się dla wszystkich osób w czacie, także w Messengerze na telefonie.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(14)
+        }
+    }
+
+    /// Two sample bubbles on the current theme's wallpaper.
+    private var preview: some View {
+        let t = conv.theme(scheme)
+        return VStack(spacing: 6) {
+            HStack {
+                Text("Hej! Jak leci? 👋")
+                    .foregroundStyle(t.incomingTextColor)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Capsule().fill(t.incomingFill(scheme)))
+                Spacer()
+            }
+            HStack {
+                Spacer()
+                Text("Super, nowy motyw ✨")
+                    .foregroundStyle(t.outgoingText)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Capsule().fill(t.gradient))
+            }
+        }
+        .font(.system(size: 13))
+        .padding(12)
+        .frame(height: 110)
+        .background {
+            ZStack {
+                Color.secondary.opacity(0.07)
+                ThemeBackground(theme: t)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+}
+
+// MARK: - Nicknames
+
+struct NicknamesPage: View {
+    let conv: ConversationModel
+    @State private var editing: String?
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var people: [Member] {
+        conv.members.sorted { a, b in
+            if a.userId == "@me:local" { return false }
+            if b.userId == "@me:local" { return true }
+            return a.name < b.name
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(people) { m in
+                    let me = m.userId == "@me:local"
+                    let nick = conv.nickname(m.userId)
+                    HStack(spacing: 10) {
+                        Avatar(path: m.avatar, name: m.name, size: 36)
+                        if editing == m.userId {
+                            TextField(me ? "Twój nick" : m.name, text: $text)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($focused)
+                                .onSubmit { save(m) }
+                            Button { save(m) } label: { Image(systemName: "checkmark.circle.fill").font(.system(size: 18)) }
+                                .buttonStyle(.plain).foregroundStyle(Color.mxBlue)
+                        } else {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(nick ?? (me ? "Ty" : m.name)).font(.system(size: 14, weight: .medium))
+                                Text(nick != nil ? (me ? "Ty" : m.name) : "Ustaw nick").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "pencil").foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard editing != m.userId else { return }
+                        text = nick ?? ""
+                        editing = m.userId
+                        focused = true
+                    }
+                }
+                Text("Nicki widzą wszystkie osoby w czacie. Zostaw puste pole, aby usunąć nick.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(10)
+            }
+            .padding(6)
+        }
+        .onExitCommand { editing = nil }
+    }
+
+    private func save(_ m: Member) {
+        if text.trimmingCharacters(in: .whitespaces) != (conv.nickname(m.userId) ?? "") {
+            conv.setNickname(m.userId, text)
+        }
+        editing = nil
+    }
+}
+
+// MARK: - Media & files
