@@ -543,3 +543,49 @@ struct ViewportGradient<S: Shape>: View {
         }
     }
 }
+
+/// Stand-in for an attachment the engine couldn't download; lets the user fetch it again from Messenger.
+struct FailedMediaView: View {
+    let msg: Message
+    let conv: ConversationModel
+    let shape: UnevenRoundedRectangle
+    let textScale: Double
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Nie udało się pobrać załącznika", systemImage: "paperclip")
+                .font(.system(size: 14 * textScale))
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Button {
+                Task { await retry() }
+            } label: {
+                HStack(spacing: 5) {
+                    if loading { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.clockwise") }
+                    Text(loading ? "Pobieranie…" : "Pobierz ponownie")
+                }
+                .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderless)
+            .disabled(loading)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .overlay(shape.stroke(Color.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+    }
+
+    private func retry() async {
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            // on success the engine replaces the message and the timeline reloads it
+            _ = try await Engine.shared.post(conv.path + "/refetch", ["event_id": msg.eventId], timeout: 90)
+        } catch {
+            self.error = "Messenger nie oddał tego załącznika (\(error.localizedDescription)). Na telefonie powinien być widoczny."
+        }
+    }
+}
