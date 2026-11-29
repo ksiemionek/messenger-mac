@@ -412,3 +412,206 @@ struct NicknamesPage: View {
 }
 
 // MARK: - Media & files
+
+struct MediaPage: View {
+    let conv: ConversationModel
+    let kind: String
+    var onOpenImage: (String) -> Void
+    var onJump: (String) -> Void
+    @State private var items: [Message] = []
+    @State private var loaded = false
+    @State private var loading = false
+    @State private var reachedStart = false
+    /// Stopped after a few empty batches; the user can ask to keep going.
+    @State private var paused = false
+    @State private var oldestTS: Int64 = 0
+
+    /// How many history batches to fetch per automatic step before pausing when nothing new turns up.
+    private let emptyBatchesBeforePause = 3
+
+    var body: some View {
+        Group {
+            if !loaded {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    if kind == "media" {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3), spacing: 3) {
+                            ForEach(items) { m in mediaCell(m) }
+                        }
+                        .padding(6)
+                    } else {
+                        LazyVStack(spacing: 2) {
+                            ForEach(items) { m in fileRow(m) }
+                        }
+                        .padding(6)
+                    }
+                    footer
+                }
+            }
+        }
+        .task {
+            await fetchPage()
+            loaded = true
+            if items.count < 30 { await loadMore() }
+        }
+    }
+
+    private var noun: String { kind == "media" ? "zdjęć i filmów" : "plików" }
+
+    private var searchedUntil: String? {
+        guard oldestTS > 0 else { return nil }
+        let d = Date(timeIntervalSince1970: TimeInterval(oldestTS) / 1000)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "pl_PL")
+        f.dateFormat = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? "d MMMM" : "d MMMM yyyy"
+        return f.string(from: d)
+    }
+
+    @ViewBuilder private var footer: some View {
+        VStack(spacing: 8) {
+            if reachedStart {
+                Text(items.isEmpty ? "Brak \(noun) w tym czacie" : "To już wszystko")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if loading {
+                ProgressView().controlSize(.small)
+                Text("Wczytywanie starszych…").font(.caption).foregroundStyle(.secondary)
+            } else if paused {
+                Text(items.isEmpty ? "Nie znaleziono \(noun)" : "Nie znaleziono więcej \(noun)")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Szukaj dalej") { paused = false; Task { await loadMore() } }
+                    .controlSize(.small)
+            }
+            if !reachedStart, let until = searchedUntil {
+                Text("Przeszukano historię do \(until)").font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(14)
+        // runs again whenever new items arrive while the footer is still on screen
+        .task(id: items.count) { if !paused { await loadMore() } }
+    }
+
+    /// Next page of already-downloaded media, older than what we show. Returns how many were new.
+    @discardableResult
+    private func fetchPage() async -> Int {
+        var q = ["kind": kind]
+        if let last = items.last { q["before_ts"] = String(last.ts) }
+        let r = try? await Engine.shared.request("GET", conv.path + "/media", query: q, as: MessagesListResponse.self)
+        if let o = r?.oldestTs, o > 0 { oldestTS = o }
+        let known = Set(items.map(\.eventId))
+        let fresh = (r?.messages ?? []).filter { !known.contains($0.eventId) }
+        items.append(contentsOf: fresh)
+        return fresh.count
+    }
+
+    /// Pull older history from Messenger one batch at a time, showing results as they come.
+    private func loadMore() async {
+        guard !loading, !reachedStart, !paused else { return }
+        loading = true
+        defer { loading = false }
+        if await fetchPage() > 0 { return }
+        for _ in 0..<emptyBatchesBeforePause {
+            let resp = try? await Engine.shared.post(conv.path + "/backfill", timeout: 60)
+            if let o = resp?["oldest_ts"]?.number, o > 0 { oldestTS = Int64(o) }
+            let got = await fetchPage()
+            if resp == nil || resp?["done"]?.bool == true {
+                if got == 0 { reachedStart = true }
+                return
+            }
+            if got > 0 { return }
+        }
+        paused = true
+    }
+
+    private func mediaCell(_ m: Message) -> some View {
+        let media = m.media!
+        let isVideo = m.kind == "video"
+        return Color.secondary.opacity(0.1)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                RemoteImage(path: isVideo ? (media.thumb ?? media.url) : media.url, maxPoint: 120)
+            }
+            .overlay {
+                if isVideo {
+                    Image(systemName: "play.circle.fill").font(.system(size: 24)).foregroundStyle(.white).shadow(radius: 3)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isVideo { onJump(m.eventId) } else { onOpenImage(media.url) }
+            }
+            .contextMenu {
+                Button("Pokaż w czacie") { onJump(m.eventId) }
+                Button("Zapisz…") { save(m) }
+            }
+    }
+
+    private func fileRow(_ m: Message) -> some View {
+        let media = m.media!
+        return Button { save(m) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: m.kind == "audio" ? "waveform" : "doc.fill")
+                    .font(.system(size: 16))
+                    .frame(width: 36, height: 36)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(media.name ?? (m.body.isEmpty ? "Plik" : m.body)).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Text(subtitle(m)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "arrow.down.circle").foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
+        .contextMenu { Button("Pokaż w czacie") { onJump(m.eventId) } }
+    }
+
+    private func subtitle(_ m: Message) -> String {
+        var parts: [String] = []
+        if let s = m.media?.size, s > 0 { parts.append(ByteCountFormatter.string(fromByteCount: Int64(s), countStyle: .file)) }
+        parts.append(TimeFormat.separator(m.date))
+        return parts.joined(separator: " · ")
+    }
+
+    private func save(_ m: Message) {
+        guard let media = m.media, let url = Engine.shared.mediaURL(media.url) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = media.name ?? (m.kind == "image" ? "zdjecie.jpg" : m.kind == "video" ? "film.mp4" : "plik")
+        panel.begin { r in
+            guard r == .OK, let dest = panel.url else { return }
+            Task { if let (d, _) = try? await URLSession.shared.data(from: url) { try? d.write(to: dest) } }
+        }
+    }
+}
+
+struct MessagesListResponse: Decodable {
+    var messages: [Message]
+    var oldestTs: Int64?
+}
+
+/// Theme swatch: Messenger's icon image when we have one, else the bubble gradient.
+struct ThemeIcon: View {
+    let theme: ChatTheme
+    let iconURL: String?
+    let size: CGFloat
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+            } else {
+                Rectangle().fill(theme.gradient)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+            .task(id: iconURL) {
+                guard let url = Engine.shared.mediaURL(iconURL) else { image = nil; return }
+                image = await ImageCache.shared.load(url, maxPoint: size)
+            }
+    }
+}
