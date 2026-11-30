@@ -222,6 +222,8 @@ struct ConversationView: View {
                         .onAppear { atBottom = true }
                         .onDisappear { atBottom = false }
                 }
+                // the same 18-pt lane as the chat list; messages end where it starts
+                .thinScrollBar(lane: MessageRow.trailingLane)
             }
             .defaultScrollAnchor(.bottom)
             .scrollContentBackground(.hidden)

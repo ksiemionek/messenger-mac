@@ -1,56 +1,59 @@
-# Messenger – natywna aplikacja na macOS
+# Messenger – a native macOS app
 
-- **Silnik** (`engine/`, Go): łączy się bezpośrednio z serwerami Messengera przez otwartoźródłową bibliotekę
-  [mautrix-meta](https://github.com/mautrix/meta), tę samą, której używa Beeper. Obsługuje szyfrowane czaty
-  (E2EE), historię, zdjęcia, filmy, głosówki, reakcje, edycję, usuwanie, odpowiedzi i statusy przeczytania.
-  Zamiast serwera Matrix (jak w Beeperze) wszystko trafia do lokalnej bazy SQLite na tym Macu.
-- **Aplikacja** (`app/`, SwiftUI): natywny interfejs, powiadomienia systemowe i licznik na Docku.
+- **Engine** (`engine/`, Go): talks to Messenger's servers directly through the open-source
+  [mautrix-meta](https://github.com/mautrix/meta) library, the same one Beeper uses. It handles encrypted chats
+  (E2EE), history, photos, videos, voice messages, reactions, edits, unsends, replies and read receipts.
+  Instead of a Matrix server (as in Beeper), everything goes into a local SQLite database on your Mac.
+- **App** (`app/`, SwiftUI): the native interface, system notifications and the Dock badge.
 
-Dane (sesja, wiadomości, media) leżą w `~/Library/Application Support/local.messenger.native/`.
-Log silnika: `engine.log` w tym samym folderze.
+Data (session, messages, media) lives in `~/Library/Application Support/local.messenger.native/`.
+The engine log is `engine.log` in the same folder.
 
-## Pobieranie
+The app's interface is in Polish.
 
-Gotowe buildy są w zakładce [Releases](https://github.com/ksiemionek/messenger-mac/releases)
-(macOS 15 lub nowszy, Mac z Apple Silicon). Rozpakuj zip i przenieś **Messenger.app** do Aplikacji.
+## Download
 
-Aplikacja nie jest podpisana certyfikatem Apple, więc przy pierwszym uruchomieniu macOS ją zablokuje.
-Otwórz wtedy Ustawienia systemowe → Prywatność i ochrona i kliknij „Otwórz mimo to” albo wpisz w Terminalu:
+Ready-made builds are on the [Releases](https://github.com/ksiemionek/messenger-mac/releases) page
+(macOS 15 or later, Apple Silicon Mac). Open the `.dmg` and drag **Messenger.app** onto the Applications folder.
+
+The app isn't signed with an Apple certificate, so macOS blocks it the first time you open it.
+Go to System Settings → Privacy & Security and click "Open Anyway", or run this in Terminal:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Messenger.app
 ```
 
-Buildy powstają automatycznie w GitHub Actions (`.github/workflows/release.yml`): każdy push na `main`
-sprawdza, czy aplikacja się buduje, a wypchnięcie taga, np. `git tag v1.1 && git push origin v1.1`,
-publikuje nową wersję w Releases.
+Builds are made automatically by GitHub Actions (`.github/workflows/release.yml`): every push to `main`
+checks that the app still builds, and pushing a tag, e.g. `git tag v1.1 && git push origin v1.1`,
+publishes a new version on the Releases page.
 
-## Budowanie
+## Building
 
-Wymagania: macOS 15 lub nowszy na Macu z Apple Silicon, Xcode oraz Go 1.26+ (`brew install go`).
+Requirements: macOS 15 or later on an Apple Silicon Mac, Xcode, and Go 1.26+ (`brew install go`).
 
 ```bash
 git clone https://github.com/ksiemionek/messenger-mac.git native
 cd native
-./scripts/setup-vendor.sh   # pobiera mautrix-meta do ../vendor-src/meta i nakłada łatki z vendor-patches/
-./build.sh                  # buduje build/Messenger.app
-./build.sh install          # albo: buduje i instaluje do /Applications
+./scripts/setup-vendor.sh   # fetches mautrix-meta into ../vendor-src/meta and applies vendor-patches/
+./build.sh                  # builds build/Messenger.app
+./build.sh install          # or: builds it and installs it into /Applications
+./build.sh dmg              # or: builds it and packs it into build/Messenger.dmg
 ```
 
-Przy pierwszym uruchomieniu zaloguj się na swoje konto Facebooka w oknie aplikacji. Jeśli masz
-szyfrowane czaty, aplikacja poprosi o PIN do historii wiadomości, żeby wczytać starsze rozmowy.
+On first launch, log in to your Facebook account in the app window. If you have encrypted chats,
+the app asks for your message history PIN so it can load older conversations.
 
-## Licencja
+## License
 
-Silnik linkuje [mautrix-meta](https://github.com/mautrix/meta) (AGPL-3.0), więc cały projekt jest na AGPL-3.0 – zob. `LICENSE`.
-Nieoficjalny klient: korzystanie z niego może naruszać regulamin Meta.
+The engine links [mautrix-meta](https://github.com/mautrix/meta) (AGPL-3.0), so the whole project is AGPL-3.0 – see `LICENSE`.
+This is an unofficial client: using it may break Meta's terms of service.
 
-## Skróty
+## Shortcuts
 
-- Enter: wyślij, Shift+Enter: nowa linia, Esc: anuluj odpowiedź/edycję
-- ⌘F: szukaj czatów i wiadomości we wszystkich rozmowach, ⇧⌘F: szukaj w otwartej rozmowie
-- ⌥⌘↑/↓: poprzedni/następny czat, ⇧⌘U: oznacz jako nieprzeczytane
-- Kliknij wiadomość: godzina wysłania; kliknij zdjęcie: podgląd (szczypnięcie lub dwuklik powiększa)
-- Emotikony typu :( i <3 zamieniają się na emoji przy wysyłaniu (do wyłączenia w Ustawieniach)
-- Najedź na wiadomość: reakcja, odpowiedź, więcej (edycja, usuwanie, kopiowanie)
-- Przeciągnij pliki na rozmowę, żeby je wysłać
+- Enter: send, Shift+Enter: new line, Esc: cancel a reply/edit
+- ⌘F: search chats and messages across all conversations, ⇧⌘F: search the open conversation
+- ⌥⌘↑/↓: previous/next chat, ⇧⌘U: mark as unread
+- Click a message: time sent; click a photo: viewer (pinch or double-click to zoom)
+- Emoticons like :( and <3 turn into emoji when sent (can be turned off in Settings)
+- Hover over a message: react, reply, more (edit, unsend, copy)
+- Drop files onto a conversation to send them

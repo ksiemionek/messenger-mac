@@ -102,8 +102,10 @@ struct SidebarView: View {
                     .padding(.top, 40)
                 }
             }
-            .padding(.horizontal, compact ? 6 : 10)
+            // lined up with the search field; the margin also gives the scroll bar its own lane
+            .padding(.horizontal, compact ? 6 : 18)
             .padding(.bottom, 8)
+            .thinScrollBar(lane: 18)
         }
         // in the avatar column a scroll bar would take room on one side and push the avatars off-centre
         .scrollIndicators(compact ? .never : .automatic)

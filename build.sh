@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds Messenger.app (SwiftUI UI + Go engine) and optionally installs it.
+# Builds Messenger.app (SwiftUI UI + Go engine); `./build.sh install` also installs it into /Applications,
+# `./build.sh dmg` also packs it into build/Messenger.dmg (DMG=path overrides the output file).
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(pwd)
@@ -72,4 +73,17 @@ if [ "${1:-}" = "install" ]; then
   cp -R "$APP" /Applications/Messenger.app
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Messenger.app >/dev/null 2>&1 || true
   echo "Installed /Applications/Messenger.app"
+fi
+
+if [ "${1:-}" = "dmg" ]; then
+  # the usual drag-to-install window: the app next to a link to /Applications
+  DMG=${DMG:-"$OUT/Messenger.dmg"}
+  STAGE="$OUT/dmg"
+  rm -rf "$STAGE" "$DMG"
+  mkdir -p "$STAGE"
+  cp -R "$APP" "$STAGE/Messenger.app"
+  ln -s /Applications "$STAGE/Applications"
+  hdiutil create -volname Messenger -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
+  rm -rf "$STAGE"
+  echo "Packed $DMG"
 fi

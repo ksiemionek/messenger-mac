@@ -65,6 +65,9 @@ enum Linkifier {
 }
 
 struct MessageRow: View, Equatable {
+    /// right margin of my messages: the scroll bar runs down the middle of it
+    static let trailingLane: CGFloat = 18
+
     /// Rows only re-render when their own data changes, not whenever the chat view does
     /// (the callbacks are new closures every time, so they're left out of the comparison).
     static func == (a: MessageRow, b: MessageRow) -> Bool {
@@ -131,7 +134,7 @@ struct MessageRow: View, Equatable {
                 }
                 if !msg.fromMe { Spacer(minLength: 80) }
             }
-            .padding(.trailing, msg.fromMe ? 14 : 0)
+            .padding(.trailing, msg.fromMe ? Self.trailingLane : 0)
             footer
         }
         .padding(.top, layout.firstInGroup ? 6 : 1)
@@ -447,7 +450,7 @@ struct MessageRow: View, Equatable {
                 if !msg.fromMe { Spacer() }
             }
             .padding(.leading, msg.fromMe ? 0 : 48)
-            .padding(.trailing, 14)
+            .padding(.trailing, MessageRow.trailingLane)
             .padding(.top, 1)
         }
     }

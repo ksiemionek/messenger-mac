@@ -1,0 +1,157 @@
+import SwiftUI
+import AppKit
+
+extension View {
+    /// Swaps the scroll view's system scroll bar for a thin one centred in the content's trailing margin
+    /// (`lane` points wide), so it never covers the content and doesn't grow a track when hovered.
+    /// Apply to the scroll view's content.
+    func thinScrollBar(lane: CGFloat) -> some View {
+        background(ThinScrollerInstaller(lane: lane))
+    }
+}
+
+private struct ThinScrollerInstaller: NSViewRepresentable {
+    let lane: CGFloat
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.lane = lane
+        view.install()
+    }
+
+    final class Probe: NSView {
+        var lane: CGFloat = 18
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // the scroll view is wired up only after this pass
+            DispatchQueue.main.async { [weak self] in self?.install() }
+        }
+        func install() {
+            guard let scroll = enclosingScrollView else { return }
+            if let thin = scroll.verticalScroller as? ThinScroller {
+                if thin.lane != lane { thin.lane = lane; scroll.tile() }
+                return
+            }
+            let thin = ThinScroller()
+            thin.lane = lane
+            // a new scroller starts in the legacy style, which takes its width off the content
+            thin.scrollerStyle = .overlay
+            scroll.verticalScroller = thin
+            scroll.scrollerStyle = .overlay
+            scroll.tile()
+            thin.watch(scroll)
+        }
+    }
+}
+
+/// A scroller whose knob is a layer of its own, centred in the lane: the system draws the knob into a
+/// small layer at its usual spot, which would clip a knob drawn anywhere else. It fades itself too, since
+/// the system's overlay fade belongs to that knob. Shows while scrolling or with the pointer over it.
+final class ThinScroller: NSScroller {
+    var lane: CGFloat = 18
+    private let knob = CALayer()
+    private var hovering = false { didSet { if hovering != oldValue { placeKnob() } } }
+    private var hideWork: DispatchWorkItem?
+    private var observer: NSObjectProtocol?
+
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        alphaValue = 0
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+    func watch(_ scroll: NSScrollView) {
+        let clip = scroll.contentView
+        clip.postsBoundsChangedNotifications = true
+        observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reveal() }
+        }
+    }
+
+    // the scroll view tiles its scroller narrower and a few points in from the edge; span the whole lane
+    override func setFrameOrigin(_ p: NSPoint) {
+        super.setFrameOrigin(NSPoint(x: superview.map { $0.bounds.maxX - lane } ?? p.x, y: p.y))
+    }
+    override func setFrameSize(_ s: NSSize) {
+        super.setFrameSize(NSSize(width: lane, height: s.height))
+        keepOverlay()
+        placeKnob()
+    }
+
+    // The scroll view keeps falling back to the legacy style, which takes the scroller's width off the
+    // content (the list rows would end short of the search field); an overlay scroller floats above it.
+    override var scrollerStyle: NSScroller.Style {
+        get { .overlay }
+        set { super.scrollerStyle = .overlay }
+    }
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        keepOverlay()
+    }
+    private func keepOverlay() {
+        guard let scroll = superview as? NSScrollView, scroll.scrollerStyle != .overlay else { return }
+        DispatchQueue.main.async { scroll.scrollerStyle = .overlay }
+    }
+
+    override var doubleValue: Double { didSet { placeKnob() } }
+    override var knobProportion: CGFloat { didSet { placeKnob() } }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); placeKnob() }
+
+    private func placeKnob() {
+        guard let host = layer else { return }
+        if knob.superlayer !== host { host.addSublayer(knob) }
+        let r = rect(for: .knob)
+        let w: CGFloat = hovering ? 6 : 4
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        knob.isHidden = r.height <= 0 || knobProportion >= 1
+        knob.frame = NSRect(x: bounds.midX - w / 2, y: r.minY + 3, width: w, height: max(r.height - 6, w))
+        knob.cornerRadius = w / 2
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            knob.backgroundColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.5 : 0.32).cgColor
+        }
+        CATransaction.commit()
+    }
+
+    private func reveal() {
+        placeKnob()
+        hideWork?.cancel()
+        if alphaValue < 1 {
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.12; animator().alphaValue = 1 }
+        }
+        guard !hovering else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.hovering else { return }
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.3; self.animator().alphaValue = 0 }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        // only when there's something to scroll
+        guard knobProportion < 1, isEnabled else { return }
+        hovering = true
+        reveal()
+    }
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        hovering = false
+        reveal()
+    }
+
+    // the system's knob and track stay undrawn; the knob layer above stands in for them
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+    override func drawKnob() { placeKnob() }
+}
