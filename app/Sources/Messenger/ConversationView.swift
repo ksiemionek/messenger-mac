@@ -189,10 +189,9 @@ struct ConversationView: View {
                                        withAnimation(.easeOut(duration: 0.18)) {
                                            timeShown = timeShown == msg.eventId ? nil : msg.eventId
                                        }
-                                   })
+                                   },
+                                   highlighted: highlighted == msg.eventId)
                             .equatable()
-                            .background(highlighted == msg.eventId ? theme.accent.opacity(0.12) : .clear)
-                            .animation(.easeOut(duration: 0.6), value: highlighted)
                             .id(msg.eventId)
                     }
                     let typers = app.typingNames(in: room.roomId)
@@ -251,9 +250,11 @@ struct ConversationView: View {
     private func jump(to eventID: String, proxy: ScrollViewProxy) {
         guard conv.messages.contains(where: { $0.eventId == eventID }) else { return }
         withAnimation { proxy.scrollTo(eventID, anchor: .center) }
-        highlighted = eventID
         Task {
-            try? await Task.sleep(for: .seconds(1.6))
+            // pop the bubble once the scroll has landed, then let it settle back
+            try? await Task.sleep(for: .milliseconds(350))
+            highlighted = eventID
+            try? await Task.sleep(for: .seconds(1.1))
             if highlighted == eventID { highlighted = nil }
         }
     }

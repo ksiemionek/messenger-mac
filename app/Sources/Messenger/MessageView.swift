@@ -55,7 +55,7 @@ struct MessageRow: View, Equatable {
     /// (the callbacks are new closures every time, so they're left out of the comparison).
     static func == (a: MessageRow, b: MessageRow) -> Bool {
         a.msg == b.msg && a.layout == b.layout && a.isGroupChat == b.isGroupChat
-            && a.showTime == b.showTime && a.conv === b.conv && a.theme == b.theme
+            && a.showTime == b.showTime && a.highlighted == b.highlighted && a.conv === b.conv && a.theme == b.theme
     }
 
     let msg: Message
@@ -68,6 +68,8 @@ struct MessageRow: View, Equatable {
     /// show the send time above the message (toggled by clicking it)
     var showTime = false
     var onToggleTime: () -> Void = {}
+    /// briefly brightened and enlarged after jumping to it (e.g. from a reply)
+    var highlighted = false
 
     @Environment(\.colorScheme) private var scheme
     @AppStorage(PrefKey.textScale) private var textScale = 1.0
@@ -103,6 +105,9 @@ struct MessageRow: View, Equatable {
                     HStack(alignment: .center, spacing: 6) {
                         if msg.fromMe { actions }
                         MaxWidth(max: 520) { content }
+                            .scaleEffect(highlighted ? 1.08 : 1, anchor: msg.fromMe ? .trailing : .leading)
+                            .brightness(highlighted ? 0.16 : 0)
+                            .animation(.spring(response: 0.32, dampingFraction: 0.55), value: highlighted)
                             .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
                             .overlay(alignment: msg.fromMe ? .bottomLeading : .bottomTrailing) { reactionsBadge }
                             .contextMenu { menuItems }
