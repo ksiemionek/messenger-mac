@@ -98,12 +98,17 @@ extension EnvironmentValues {
     }
 }
 
+final class ColumnWidths {
+    var sidebar: CGFloat = 0
+    var detail: CGFloat = 0
+}
+
 struct MainView: View {
     @Environment(AppModel.self) private var app
     @State private var columns: NavigationSplitViewVisibility = .all
-    @State private var sidebarWidth: CGFloat = 0
-    @State private var detailWidth: CGFloat = 0
-    /// while the sidebar slides, the chat keeps one width instead of re-laying out every frame
+    /// latest column widths; a plain object so updating it never re-renders the window
+    @State private var widths = ColumnWidths()
+    /// while the sidebar slides away, the chat keeps its final width instead of re-laying out every frame
     @State private var frozenWidth: CGFloat?
 
     @ViewBuilder private var detail: some View {
@@ -123,8 +128,7 @@ struct MainView: View {
         NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                    // only at rest: updating state every animation frame re-renders the whole window
-                    if frozenWidth == nil, w > 1, abs(w - sidebarWidth) > 0.5 { sidebarWidth = w }
+                    if w > 1 { widths.sidebar = w }
                 }
                 .navigationSplitViewColumnWidth(min: 280, ideal: 370, max: 480)
         } detail: {
@@ -139,7 +143,7 @@ struct MainView: View {
                 .clipped()
                 // the chat header sits under the window toolbar, so the clip must reach the top edge too
                 .ignoresSafeArea(.container, edges: .top)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in if frozenWidth == nil, abs(w - detailWidth) > 0.5 { detailWidth = w } }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in widths.detail = w }
         }
         .onChange(of: columns) { _, new in
             // with no chat open, hiding the list would leave an empty window
@@ -147,10 +151,17 @@ struct MainView: View {
                 columns = .all
                 return
             }
-            // the wider of the before/after widths, pinned to the right edge; the sidebar covers the rest
-            frozenWidth = new == .detailOnly ? detailWidth + sidebarWidth : detailWidth
-            Task {
-                try? await Task.sleep(for: .milliseconds(450))
+            if new == .detailOnly {
+                // hiding: lay the chat out at its final (wider) width right away, pinned right;
+                // the sliding sidebar uncovers it, so nothing moves inside the chat
+                frozenWidth = widths.detail + widths.sidebar
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    frozenWidth = nil
+                }
+            } else {
+                // showing: let the split view resize the chat every frame; that is cheap enough now
+                // and looks natural (received messages follow the sidebar edge, sent ones stay put)
                 frozenWidth = nil
             }
         }

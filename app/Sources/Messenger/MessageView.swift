@@ -344,9 +344,16 @@ struct MessageRow: View, Equatable {
                 }
             Button { conv.editing = nil; conv.replyTo = msg } label: { actionIcon("arrowshape.turn.up.left") }
                 .help("Odpowiedz")
-            Menu { menuItems } label: { actionIcon("ellipsis") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Więcej")
+            // a Menu is an AppKit pop-up button that SwiftUI re-syncs on every layout pass (costly with one
+            // per row, e.g. while the sidebar animates), so only the hovered row gets the real thing
+            if visible {
+                Menu { menuItems } label: { actionIcon("ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .frame(width: 22, height: 22)
+                    .help("Więcej")
+            } else {
+                actionIcon("ellipsis").frame(width: 22, height: 22)
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
