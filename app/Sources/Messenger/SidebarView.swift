@@ -94,3 +94,49 @@ struct SidebarView: View {
             .hidden()
     }
 }
+
+struct RoomRow: View {
+    let room: Room
+    let typing: Bool
+    var selected = false
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Avatar(path: room.avatar, name: room.displayName, size: 48)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(room.displayName)
+                    .font(.system(size: 14, weight: room.isUnread ? .bold : .medium))
+                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if typing {
+                        Text("pisze…").italic()
+                    } else {
+                        Text(room.previewLine).lineLimit(1)
+                        if !room.previewLine.isEmpty {
+                            Text("·")
+                            Text(TimeFormat.short(room.lastDate)).fixedSize()
+                        }
+                    }
+                }
+                .font(.system(size: 12.5, weight: room.isUnread ? .semibold : .regular))
+                .foregroundStyle(room.isUnread ? .primary : .secondary)
+            }
+            Spacer(minLength: 4)
+            if room.isMuted {
+                Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if room.isUnread {
+                Circle().fill(Color.mxBlue).frame(width: 11, height: 11)
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(selected ? 0.1 : hovering ? 0.05 : 0))
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+}
