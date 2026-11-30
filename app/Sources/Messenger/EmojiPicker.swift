@@ -59,11 +59,24 @@ final class EmojiCatalog {
     }
 }
 
+private extension View {
+    /// glass background (and a little room for the panel's shadow) when the picker floats on its own
+    @ViewBuilder func chrome<S: Shape>(_ on: Bool, _ shape: S) -> some View {
+        if on {
+            self.glassBackground(in: shape).clipShape(shape).padding(1)
+        } else {
+            self
+        }
+    }
+}
+
 /// Messenger-style emoji panel: quick reactions on top (in reaction mode), categories, search, recents.
 struct EmojiPickerView: View {
     enum Mode { case reaction, insert }
     let mode: Mode
     var current: String? = nil
+    /// shown in a chrome-less panel, so it draws its own glass background
+    var floating = false
     let onPick: (String) -> Void
 
     @AppStorage(PrefKey.quickReactions) private var quickRaw = Prefs.defaultQuickReactions.joined(separator: "|")
@@ -81,8 +94,10 @@ struct EmojiPickerView: View {
     var body: some View {
         if mode == .reaction && !expanded {
             quickRow.fixedSize()
+                .chrome(floating, RoundedRectangle(cornerRadius: 30, style: .continuous))
         } else {
             fullPicker
+                .chrome(floating, RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
     }
 
@@ -122,6 +137,8 @@ struct EmojiPickerView: View {
                         if editingQuick { editingSlot = i } else { pick(e) }
                     } label: {
                         Text(e).font(.system(size: 28))
+                            // the emoji glyph sits half a point left of its text box
+                            .offset(x: 0.5)
                             .frame(width: 44, height: 44)
                             .background(Circle().fill(slotBackground(i, e)))
                             .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: editingQuick && editingSlot == i ? 2 : 0))

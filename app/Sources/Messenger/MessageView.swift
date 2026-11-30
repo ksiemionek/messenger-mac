@@ -181,9 +181,9 @@ struct MessageRow: View, Equatable {
         if msg.fromMe {
             return UnevenRoundedRectangle(topLeadingRadius: big, bottomLeadingRadius: big,
                                           bottomTrailingRadius: layout.lastInGroup ? big : small,
-                                          topTrailingRadius: layout.firstInGroup && msg.replyTo == nil ? big : small)
+                                          topTrailingRadius: layout.firstInGroup || msg.replyTo != nil ? big : small)
         }
-        return UnevenRoundedRectangle(topLeadingRadius: layout.firstInGroup && msg.replyTo == nil ? big : small,
+        return UnevenRoundedRectangle(topLeadingRadius: layout.firstInGroup || msg.replyTo != nil ? big : small,
                                       bottomLeadingRadius: layout.lastInGroup ? big : small,
                                       bottomTrailingRadius: big, topTrailingRadius: big)
     }
@@ -292,37 +292,53 @@ struct MessageRow: View, Equatable {
 
     // MARK: reply quote
 
+    /// Like the Messenger phone app: "↩ Ala odpowiedział(a) Ci" and the quoted message in a muted bubble
+    /// that tucks under the top of the reply.
     private func replyQuote(_ r: ReplyPreview) -> some View {
-        VStack(alignment: side, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 9))
-                Text(replyLabel(r)).font(.caption2)
+        // tucked a full corner radius under the reply, with a square corner on the aligned side, so
+        // the quote fills the space beside the reply's rounded top corner
+        let tuck: CGFloat = 18
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: msg.fromMe ? 18 : 0,
+                                           bottomTrailingRadius: msg.fromMe ? 0 : 18, topTrailingRadius: 18,
+                                           style: .continuous)
+        return VStack(alignment: side, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 10 * textScale))
+                    .foregroundStyle(theme.accent)
+                Text(replyLabel(r))
+                    .font(.system(size: 12 * textScale))
+                    .foregroundStyle(metaColor)
             }
-            .foregroundStyle(metaColor)
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 6)
             Button { onJump(r.eventId) } label: {
                 MaxWidth(max: 420) {
                     Text(r.preview)
-                        .font(.system(size: 13 * textScale))
+                        .font(.system(size: 14.5 * textScale))
                         .lineLimit(3)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.accent.opacity(0.9))
                         .italic(r.deleted)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 16).fill(theme.hasBackground ? AnyShapeStyle(incomingColor.opacity(0.75)) : AnyShapeStyle(Color.secondary.opacity(scheme == .dark ? 0.16 : 0.09))))
-                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1))
+                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8 + tuck)
+                        .background {
+                            shape.fill(incomingColor)
+                            shape.fill(scheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.05))
+                        }
+                        .opacity(0.85)
                 }
             }
             .buttonStyle(.plain)
             .help("Pokaż oryginalną wiadomość")
         }
         .padding(.top, 4)
+        // the reply bubble below overlaps the quote's bottom
+        .padding(.bottom, -tuck)
     }
 
     private func replyLabel(_ r: ReplyPreview) -> String {
         let me = msg.fromMe
         if me && r.fromMe { return "Odpowiedziałeś sobie" }
         if me { return "Odpowiedziałeś: \(r.senderName)" }
-        if r.fromMe { return "\(firstName) odpowiedział(a) Tobie" }
+        if r.fromMe { return "\(firstName) odpowiedział(a) Ci" }
         return "\(firstName) odpowiedział(a): \(r.senderName)"
     }
 
@@ -350,8 +366,8 @@ struct MessageRow: View, Equatable {
         return HStack(spacing: 2) {
             Button { showPicker.toggle() } label: { actionIcon("face.smiling") }
                 .help("Reaguj")
-                .popover(isPresented: $showPicker, arrowEdge: .top) {
-                    EmojiPickerView(mode: .reaction, current: msg.reactions?.first(where: \.mine)?.key) { key in
+                .floatingPanel(isPresented: $showPicker) {
+                    EmojiPickerView(mode: .reaction, current: msg.reactions?.first(where: \.mine)?.key, floating: true) { key in
                         showPicker = false
                         conv.react(msg, key)
                     }
