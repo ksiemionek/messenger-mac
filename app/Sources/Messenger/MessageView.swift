@@ -301,11 +301,11 @@ struct MessageRow: View, Equatable {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: msg.fromMe ? 18 : 0,
                                            bottomTrailingRadius: msg.fromMe ? 0 : 18, topTrailingRadius: 18,
                                            style: .continuous)
-        return VStack(alignment: side, spacing: 4) {
+        return VStack(alignment: side, spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: "arrowshape.turn.up.left.fill")
                     .font(.system(size: 10 * textScale))
-                    .foregroundStyle(theme.accent)
+                    .foregroundStyle(theme.quoteText(scheme))
                 Text(replyLabel(r))
                     .font(.system(size: 12 * textScale))
                     .foregroundStyle(metaColor)
@@ -316,14 +316,10 @@ struct MessageRow: View, Equatable {
                     Text(r.preview)
                         .font(.system(size: 14.5 * textScale))
                         .lineLimit(3)
-                        .foregroundStyle(theme.accent.opacity(0.9))
+                        .foregroundStyle(theme.quoteText(scheme))
                         .italic(r.deleted)
-                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8 + tuck)
-                        .background {
-                            shape.fill(incomingColor)
-                            shape.fill(scheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.05))
-                        }
-                        .opacity(0.85)
+                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4 + tuck)
+                        .background(shape.fill(theme.quoteFill(scheme)))
                 }
             }
             .buttonStyle(.plain)

@@ -76,6 +76,25 @@ struct ChatTheme: Identifiable, Hashable {
 
     var incomingTextColor: Color { incomingText ?? .primary }
 
+    /// Bubble behind a quoted message in a reply. Like the phone app: themes with their own bubble colour
+    /// and a wallpaper get that colour see-through (the wallpaper tints it), the others a lighter shade.
+    func quoteFill(_ scheme: ColorScheme) -> Color {
+        let base = incomingSolid(scheme)
+        if incoming != nil && hasBackground { return base.opacity(0.62) }
+        let dark = (ChatTheme.luminance(base) ?? 0) < 0.3
+        return dark ? base.mix(with: .white, by: 0.12) : base.mix(with: .black, by: 0.06)
+    }
+
+    /// Text and arrow of a quote: the theme colour, lightened on dark bubbles (light blue, lavender…),
+    /// or the bubble's own text colour when that wouldn't be readable.
+    func quoteText(_ scheme: ColorScheme) -> Color {
+        let base = incomingSolid(scheme)
+        let dark = (ChatTheme.luminance(base) ?? 0) < 0.3
+        let tinted = dark ? accent.mix(with: .white, by: 0.45) : accent.mix(with: .black, by: 0.12)
+        if let ratio = ChatTheme.contrast(tinted, base), ratio >= 3 { return tinted }
+        return incomingTextColor.opacity(0.75)
+    }
+
     /// Theme's input colour, unless it's the flat grey Facebook sends for some custom themes.
     private var usableComposerInput: Color? {
         guard let c = composerInput, let n = NSColor(c).usingColorSpace(.sRGB) else { return nil }
@@ -120,6 +139,12 @@ struct ChatTheme: Identifiable, Hashable {
         guard let n = NSColor(c).usingColorSpace(.sRGB) else { return nil }
         func lin(_ v: CGFloat) -> Double { let v = Double(v); return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
         return 0.2126 * lin(n.redComponent) + 0.7152 * lin(n.greenComponent) + 0.0722 * lin(n.blueComponent)
+    }
+
+    /// WCAG contrast ratio of two colours.
+    static func contrast(_ a: Color, _ b: Color) -> Double? {
+        guard let la = luminance(a), let lb = luminance(b) else { return nil }
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
     static func averageLuminance(_ colors: [Color]) -> Double? {
