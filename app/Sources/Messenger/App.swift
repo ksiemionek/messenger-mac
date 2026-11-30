@@ -151,6 +151,8 @@ struct MainView: View {
                 .navigationSplitViewColumnWidth(min: SidebarSnap.compactWidth, ideal: 370, max: 480)
         } detail: {
             detail
+                // a wide chat list gives way before the chat gets narrower than this
+                .navigationSplitViewColumnWidth(min: ConversationView.minChatWidth, ideal: 700)
         }
         // dragging the divider past the minimum would collapse the list; put it back
         .onAppear { SidebarSnap.install() }

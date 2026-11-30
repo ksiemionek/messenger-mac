@@ -34,7 +34,13 @@ import ObjectiveC
         let originalImp = original.map { unsafeBitCast(method_getImplementation($0), to: Fn.self) }
         let block: @convention(block) (AnyObject, NSSplitView, CGFloat, Int) -> CGFloat = { this, sv, pos, index in
             let p = originalImp?(this, sel, sv, pos, index) ?? pos
-            return index == 0 ? MainActor.assumeIsolated { snap(p) } : p
+            guard index == 0 else { return p }
+            return MainActor.assumeIsolated {
+                // never snap wider than the chat's minimum width allows; fall back to just avatars
+                let limit = sv.bounds.width - sv.dividerThickness - ConversationView.minChatWidth
+                let s = snap(p)
+                return s <= limit ? s : compactWidth
+            }
         }
         let imp = imp_implementationWithBlock(block)
         if let original, let types = method_getTypeEncoding(original) {

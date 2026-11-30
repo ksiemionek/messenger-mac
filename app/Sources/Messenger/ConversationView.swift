@@ -14,6 +14,10 @@ struct ConversationView: View {
     /// whether the chat is narrowed to make room for the info panel
     @State private var infoInset = false
     private let infoWidth: CGFloat = 300
+    /// narrowest the messages get; below it bubbles turn into thin columns
+    static let minChatWidth: CGFloat = 360
+    /// whether the chat can give up room for the info panel and stay at least minChatWidth
+    @State private var roomForInfo = true
     @State private var highlighted: String?
     @State private var jumpTarget: String?
     /// message whose send time is shown after clicking it
@@ -47,6 +51,10 @@ struct ConversationView: View {
         .overlay(alignment: .trailing) {
             if showInfo {
                 HStack(spacing: 0) {
+                    if !roomForInfo {
+                        // floating over the chat it covers the header's info button; a click beside it closes it
+                        Color.clear.contentShape(Rectangle()).onTapGesture(perform: toggleInfo)
+                    }
                     Divider()
                     ChatInfoView(room: room, conv: conv,
                                  onOpenImage: { app.viewerImage = $0 },
@@ -63,6 +71,13 @@ struct ConversationView: View {
         .clipped()
         // reach the top edge of the window instead of leaving an empty title bar strip
         .ignoresSafeArea(.container, edges: .top)
+        // the split view won't let the chat list (or a narrow window) squeeze the chat below this
+        .frame(minWidth: Self.minChatWidth)
+        // without room for both, the info panel floats over the chat instead of narrowing it
+        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.minChatWidth + infoWidth + 1 } action: { fits in
+            roomForInfo = fits
+            infoInset = fits && showInfo
+        }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 12)
@@ -112,7 +127,7 @@ struct ConversationView: View {
             withAnimation(anim, completionCriteria: .logicallyComplete) {
                 showInfo = true
             } completion: {
-                if showInfo { infoInset = true }
+                if showInfo && roomForInfo { infoInset = true }
             }
         }
     }
