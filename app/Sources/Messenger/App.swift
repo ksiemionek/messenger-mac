@@ -122,7 +122,10 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                    // only at rest: updating state every animation frame re-renders the whole window
+                    if frozenWidth == nil, w > 1, abs(w - sidebarWidth) > 0.5 { sidebarWidth = w }
+                }
                 .navigationSplitViewColumnWidth(min: 280, ideal: 370, max: 480)
         } detail: {
             // The chat lives in an overlay so it can keep a fixed width (pinned right, clipped) while the
@@ -136,7 +139,7 @@ struct MainView: View {
                 .clipped()
                 // the chat header sits under the window toolbar, so the clip must reach the top edge too
                 .ignoresSafeArea(.container, edges: .top)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if frozenWidth == nil { detailWidth = $0 } }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in if frozenWidth == nil, abs(w - detailWidth) > 0.5 { detailWidth = w } }
         }
         .onChange(of: columns) { _, new in
             // with no chat open, hiding the list would leave an empty window
