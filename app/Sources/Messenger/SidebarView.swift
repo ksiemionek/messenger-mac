@@ -105,6 +105,8 @@ struct SidebarView: View {
             .padding(.horizontal, compact ? 6 : 10)
             .padding(.bottom, 8)
         }
+        // in the avatar column a scroll bar would take room on one side and push the avatars off-centre
+        .scrollIndicators(compact ? .never : .automatic)
     }
 
     private var searchShortcut: some View {
