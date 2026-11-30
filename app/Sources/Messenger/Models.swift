@@ -102,6 +102,21 @@ struct Message: Codable, Identifiable, Hashable {
     }
 }
 
+struct SearchResult: Decodable, Hashable, Identifiable {
+    var roomId: String
+    var message: Message
+    var id: String { message.eventId }
+}
+
+struct SearchResponse: Decodable { var results: [SearchResult] }
+
+/// "Open this chat and scroll to that message", e.g. after picking a search result.
+struct JumpRequest: Equatable {
+    var roomID: String
+    var eventID: String
+    var ts: Int64
+}
+
 struct ReadReceipt: Codable, Hashable {
     var userId: String
     var ts: Int64

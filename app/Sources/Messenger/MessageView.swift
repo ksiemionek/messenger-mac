@@ -175,7 +175,6 @@ struct MessageRow: View, Equatable {
             .italic(msg.kind == "emote")
             .foregroundStyle(msg.fromMe ? theme.outgoingText : theme.incomingTextColor)
             .tint(msg.fromMe ? theme.outgoingText : theme.accent)
-            .textSelection(.enabled)
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background {
                 if msg.fromMe {
@@ -212,7 +211,9 @@ struct MessageRow: View, Equatable {
                     RemoteImage(path: m.url, maxPoint: max(size.width, size.height))
                 }
             }
-            .frame(width: size.width, height: size.height)
+            // shrinks with the chat (e.g. when the info panel opens) instead of overflowing it
+            .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+            .frame(maxWidth: size.width)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .onTapGesture { onOpenImage(m.url) }
         case "video":
@@ -221,7 +222,8 @@ struct MessageRow: View, Equatable {
                 Group {
                     if m.gif == true { LoopingVideo(url: url) } else { VideoPlayerView(url: url) }
                 }
-                .frame(width: size.width, height: size.height)
+                .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+                .frame(maxWidth: size.width)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             }
         case "audio":
@@ -253,7 +255,7 @@ struct MessageRow: View, Equatable {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if let img = link.image, !img.isEmpty {
-                    RemoteImage(path: img, maxPoint: 400).frame(width: 280, height: 140).clipped()
+                    RemoteImage(path: img, maxPoint: 400).frame(maxWidth: .infinity).frame(height: 140).clipped()
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     if let t = link.title, !t.isEmpty { Text(t).font(.callout.bold()).lineLimit(2) }
@@ -262,7 +264,7 @@ struct MessageRow: View, Equatable {
                 }
                 .padding(10)
             }
-            .frame(width: 280, alignment: .leading)
+            .frame(maxWidth: 280, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 14).fill(incomingColor))
             .clipShape(RoundedRectangle(cornerRadius: 14))
         }

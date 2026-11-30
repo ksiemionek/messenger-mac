@@ -24,7 +24,15 @@ final class AppModel {
             }
         }
     }
-    var search = ""
+    var search = "" { didSet { if search != oldValue { scheduleMessageSearch() } } }
+    /// messages matching `search`, newest first, from all chats
+    var messageResults: [SearchResult] = []
+    var searchingMessages = false
+    @ObservationIgnored private var messageSearchTask: Task<Void, Never>?
+    /// set when a search result is opened; the conversation scrolls to it once shown
+    var pendingJump: JumpRequest?
+    /// photo shown full-window over the app (media path), nil when closed
+    var viewerImage: String?
     var showArchived = false
     var loginError: String?
     var loginBusy = false
@@ -49,6 +57,30 @@ final class AppModel {
             if !q.isEmpty { return room.displayName.lowercased().contains(q) || room.lastPreview.lowercased().contains(q) }
             return room.archived == showArchived
         }
+    }
+
+    private func scheduleMessageSearch() {
+        messageSearchTask?.cancel()
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else {
+            messageResults = []
+            searchingMessages = false
+            return
+        }
+        searchingMessages = true
+        messageSearchTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let resp = try? await Engine.shared.request("GET", "/api/search", query: ["q": q, "limit": "60"], as: SearchResponse.self)
+            guard !Task.isCancelled else { return }
+            messageResults = resp?.results ?? []
+            searchingMessages = false
+        }
+    }
+
+    func open(_ result: SearchResult) {
+        pendingJump = JumpRequest(roomID: result.roomId, eventID: result.message.eventId, ts: result.message.ts)
+        selectedRoomID = result.roomId
     }
 
     var connectionLabel: String? {

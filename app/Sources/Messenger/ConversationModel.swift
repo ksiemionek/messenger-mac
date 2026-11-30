@@ -141,6 +141,26 @@ final class ConversationModel {
         nickname(userID) ?? fallback
     }
 
+    /// Loads older messages from the local database until `eventID` is among them (for jumping to a search result).
+    func loadUntil(_ eventID: String, ts: Int64) async -> Bool {
+        for _ in 0..<60 where !isLoaded { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<100 {
+            if messages.contains(where: { $0.eventId == eventID }) { return true }
+            guard let first = messages.first, first.ts >= ts else { return false }
+            let q = ["limit": "200", "before_ts": String(first.ts), "before_seq": String(first.seq)]
+            guard let older = (try? await Engine.shared.request("GET", path + "/messages", query: q, as: MessagesResponse.self))?.messages,
+                  !older.isEmpty else { return false }
+            let existing = Set(messages.map(\.eventId))
+            messages.insert(contentsOf: older.filter { !existing.contains($0.eventId) }, at: 0)
+        }
+        return messages.contains(where: { $0.eventId == eventID })
+    }
+
+    func search(_ text: String) async -> [Message] {
+        let resp = try? await Engine.shared.request("GET", "/api/search", query: ["q": text, "room": roomID, "limit": "200"], as: SearchResponse.self)
+        return resp?.results.map(\.message) ?? []
+    }
+
     func loadSettings() async {
         if let s = try? await Engine.shared.request("GET", path + "/settings", as: RoomSettings.self) {
             settings = s

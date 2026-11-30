@@ -22,7 +22,7 @@ struct SidebarView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, 20).padding(.trailing, 18)
             .padding(.top, 8)
             .padding(.bottom, 8)
 
@@ -38,7 +38,7 @@ struct SidebarView: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(Capsule().fill(Color.secondary.opacity(0.12)))
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 18)
             .padding(.bottom, 8)
 
             if let label = app.connectionLabel {
@@ -68,7 +68,22 @@ struct SidebarView: View {
                             }
                         }
                 }
-                if app.filteredRooms.isEmpty {
+                if !app.search.trimmingCharacters(in: .whitespaces).isEmpty, app.search.count >= 2 {
+                    Section {
+                        ForEach(app.messageResults) { r in
+                            SearchResultRow(result: r, room: app.rooms.first { $0.roomId == r.roomId })
+                                .onTapGesture { app.open(r) }
+                                .listRowInsets(EdgeInsets(top: 1, leading: 2, bottom: 1, trailing: 2))
+                                .listRowSeparator(.hidden)
+                        }
+                    } header: {
+                        HStack {
+                            Text("Wiadomości")
+                            if app.searchingMessages { ProgressView().controlSize(.mini) }
+                        }
+                    }
+                }
+                if app.filteredRooms.isEmpty && (app.search.isEmpty || (app.messageResults.isEmpty && !app.searchingMessages)) {
                     VStack(spacing: 8) {
                         if app.rooms.isEmpty {
                             ProgressView()
@@ -135,6 +150,37 @@ struct RoomRow: View {
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.primary.opacity(selected ? 0.1 : hovering ? 0.05 : 0))
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A message found by the sidebar search: chat, sender and the matching text.
+struct SearchResultRow: View {
+    let result: SearchResult
+    let room: Room?
+    @State private var hovering = false
+
+    var body: some View {
+        let m = result.message
+        HStack(spacing: 11) {
+            Avatar(path: room?.avatar, name: room?.displayName ?? m.senderName, size: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(room?.displayName ?? m.senderName).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(TimeFormat.short(m.date)).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize()
+                }
+                Text((m.fromMe ? "Ty: " : (room?.isDm == false ? m.senderName.split(separator: " ").first.map { "\($0): " } ?? "" : "")) + m.body)
+                    .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(hovering ? 0.05 : 0))
         )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

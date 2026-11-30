@@ -8,11 +8,12 @@ struct ChatInfoView: View {
     let conv: ConversationModel
     var onOpenImage: (String) -> Void
     var onJump: (String) -> Void
+    var onSearch: () -> Void = {}
 
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var scheme
     @State private var page: Page = .main
-    @State private var open: Set<String> = ["custom", "media", "privacy", "members"]
+    @State private var open: Set<String> = ["custom", "search", "media", "privacy", "members"]
     @State private var showEmojiPicker = false
     @State private var renaming = false
     @State private var newName = ""
@@ -104,6 +105,9 @@ struct ChatInfoView: View {
                             .padding(.horizontal, 10).padding(.vertical, 4)
                         }
                     }
+                }
+                section("search", "Szukaj") {
+                    row(icon: "magnifyingglass", "Szukaj w rozmowie") { onSearch() }
                 }
                 section("media", "Multimedia i pliki") {
                     row(icon: "photo.fill", "Multimedia") { page = .media }

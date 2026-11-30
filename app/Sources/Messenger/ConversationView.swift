@@ -8,7 +8,7 @@ struct ConversationView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.colorScheme) private var scheme
-    @State private var viewerImage: String?
+    @Environment(\.sidebarCollapsed) private var sidebarCollapsed
     @State private var dropTargeted = false
     @State private var atBottom = true
     @State private var showInfo = false
@@ -19,6 +19,13 @@ struct ConversationView: View {
     @State private var jumpTarget: String?
     /// message whose send time is shown after clicking it
     @State private var timeShown: String?
+    // search in this conversation
+    @State private var searching = false
+    @State private var searchText = ""
+    @State private var searchResults: [Message] = []
+    @State private var searchIndex = 0
+    @State private var searchBusy = false
+    @FocusState private var searchFocused: Bool
 
     private var theme: ChatTheme { conv.theme(scheme) }
 
@@ -27,7 +34,9 @@ struct ConversationView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            // a hard line looks off over a wallpaper; the header colour already separates it
+            if !theme.hasBackground { Divider() }
+            if searching { searchBar; Divider() }
             VStack(spacing: 0) {
                 messageList
                 ComposerView(conv: conv, theme: theme, quickEmoji: conv.quickEmoji)
@@ -41,8 +50,9 @@ struct ConversationView: View {
                 HStack(spacing: 0) {
                     Divider()
                     ChatInfoView(room: room, conv: conv,
-                                 onOpenImage: { viewerImage = $0 },
-                                 onJump: { jumpTarget = $0 })
+                                 onOpenImage: { app.viewerImage = $0 },
+                                 onJump: { jumpTarget = $0 },
+                                 onSearch: openSearch)
                         .frame(width: infoWidth)
                         .frame(maxHeight: .infinity)
                         .background(Color(nsColor: .windowBackgroundColor))
@@ -76,13 +86,16 @@ struct ConversationView: View {
             }
             return true
         }
-        .sheet(item: Binding(get: { viewerImage.map { ImageRef(path: $0) } }, set: { viewerImage = $0?.path })) { ref in
-            ImageViewer(path: ref.path)
-        }
         .onAppear { if room.isUnread { app.markRead(room.roomId) } }
         .task {
             conv.activate()   // messages may have been released to save memory
             await conv.loadSettings()
+        }
+        // not .task(id:): clearing the request would cancel the very load it started
+        .onChange(of: app.pendingJump, initial: true) { _, j in
+            guard let j, j.roomID == room.roomId else { return }
+            app.pendingJump = nil
+            Task { await show(j.eventID, ts: j.ts) }
         }
         .onChange(of: activeState) { _, s in
             if s == .key, room.isUnread { app.markRead(room.roomId) }
@@ -118,17 +131,26 @@ struct ConversationView: View {
                 }
             }
             Spacer()
+            Button(action: openSearch) {
+                Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).frame(width: 22, height: 22)
+            }
+            .glassIconButton()
+            .foregroundStyle(theme.titleBarTint ?? theme.accent)
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .help("Szukaj w rozmowie (⇧⌘F)")
             if room.isMuted {
                 Image(systemName: "bell.slash.fill").foregroundStyle(.secondary).help("Powiadomienia wyciszone")
             }
             Button(action: toggleInfo) {
-                Image(systemName: showInfo ? "info.circle.fill" : "info.circle").font(.system(size: 18))
+                Image(systemName: "info").font(.system(size: 14, weight: .semibold)).frame(width: 22, height: 22)
             }
-            .buttonStyle(.borderless)
+            .glassIconButton()
             .foregroundStyle(theme.titleBarTint ?? theme.accent)
             .help("Ustawienia czatu")
         }
         .padding(.horizontal, 16)
+        .padding(.leading, sidebarCollapsed ? 132 : 0)
+        .animation(.snappy(duration: 0.25), value: sidebarCollapsed)
         .padding(.vertical, 9)
         .background(theme.titleBar ?? .clear)
         .contentShape(Rectangle())
@@ -160,7 +182,7 @@ struct ConversationView: View {
                                 .padding(.top, 14).padding(.bottom, 4)
                         }
                         MessageRow(msg: msg, layout: layout(i), isGroupChat: isGroup, conv: conv, theme: theme,
-                                   onOpenImage: { viewerImage = $0 },
+                                   onOpenImage: { app.viewerImage = $0 },
                                    onJump: { target in jump(to: target, proxy: proxy) },
                                    showTime: timeShown == msg.eventId,
                                    onToggleTime: {
@@ -210,10 +232,11 @@ struct ConversationView: View {
                     } label: {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 14, weight: .bold))
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(.regularMaterial).shadow(radius: 2))
+                            .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .glassIconButton()
+                    .controlSize(.large)
+                    .accessibilityLabel("Przewiń na dół")
                     .padding(16)
                 }
             }
@@ -233,6 +256,80 @@ struct ConversationView: View {
             try? await Task.sleep(for: .seconds(1.6))
             if highlighted == eventID { highlighted = nil }
         }
+    }
+
+    // MARK: search in conversation
+
+    private func openSearch() {
+        searching = true
+        searchFocused = true
+    }
+
+    private func closeSearch() {
+        searching = false
+        searchText = ""
+        searchResults = []
+        searchIndex = 0
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Szukaj w rozmowie", text: $searchText)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .onSubmit { step(1) }
+                .onExitCommand(perform: closeSearch)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .glassBackground(in: Capsule())
+            if searchBusy {
+                ProgressView().controlSize(.small)
+            } else if !searchText.trimmingCharacters(in: .whitespaces).isEmpty, searchText.count >= 2 {
+                Text(searchResults.isEmpty ? "Brak wyników" : "\(searchIndex + 1) z \(searchResults.count)")
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Button { step(1) } label: { Image(systemName: "chevron.up") }
+                .disabled(searchIndex + 1 >= searchResults.count)
+                .help("Starsze")
+            Button { step(-1) } label: { Image(systemName: "chevron.down") }
+                .disabled(searchIndex == 0 || searchResults.isEmpty)
+                .help("Nowsze")
+            Button("Gotowe", action: closeSearch)
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+        .background(theme.titleBar ?? .clear)
+        .task(id: searchText) {
+            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard q.count >= 2 else { searchResults = []; searchBusy = false; return }
+            searchBusy = true
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let found = await conv.search(q)
+            guard !Task.isCancelled else { return }
+            searchBusy = false
+            searchResults = found
+            searchIndex = 0
+            if let first = found.first { await show(first.eventId, ts: first.ts) }
+        }
+    }
+
+    /// +1 goes to the next older match, -1 to the next newer one.
+    private func step(_ d: Int) {
+        let i = searchIndex + d
+        guard searchResults.indices.contains(i) else { return }
+        searchIndex = i
+        let m = searchResults[i]
+        Task { await show(m.eventId, ts: m.ts) }
+    }
+
+    /// Loads history back to the message if needed, then scrolls to it and highlights it.
+    private func show(_ eventID: String, ts: Int64) async {
+        guard await conv.loadUntil(eventID, ts: ts) else { return }
+        try? await Task.sleep(for: .milliseconds(60))
+        jumpTarget = eventID
     }
 
     private var startHeader: some View {
@@ -270,49 +367,58 @@ struct ConversationView: View {
     }
 }
 
-private struct ImageRef: Identifiable { let path: String; var id: String { path } }
 
+/// Full-window photo viewer: the photo floats over a Liquid Glass backdrop with its own
+/// save and close buttons; clicking beside it or pressing Esc closes it.
 struct ImageViewer: View {
     let path: String
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void
     @State private var image: NSImage?
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Color.black
+            Color.black.opacity(0.25)
+                .glassBackground(in: Rectangle())
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onClose)
             if let image {
-                ZoomableImage(image: image)
+                // fills the window so a pinch zooms the photo across all of it
+                ZoomableImage(image: image, onClickOutside: onClose)
             } else {
                 ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            HStack(spacing: 10) {
-                if let url = Engine.shared.mediaURL(path) {
-                    circleButton("arrow.down.to.line", help: "Pobierz") { save(url) }
-                }
-                circleButton("xmark", help: "Zamknij") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(14)
+            buttons.padding(.top, 14).padding(.trailing, 16)
         }
-        .frame(minWidth: 500, idealWidth: 900, maxWidth: .infinity, minHeight: 400, idealHeight: 700, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .background {
+            // Esc closes the viewer
+            Button("", action: onClose).keyboardShortcut(.cancelAction).hidden()
+        }
         .task(id: path) {
             guard let url = Engine.shared.mediaURL(path) else { return }
             image = await ImageCache.shared.load(url)
         }
     }
 
-    private func circleButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+    private var buttons: some View {
+        HStack(spacing: 8) {
+            if let url = Engine.shared.mediaURL(path) {
+                iconButton("arrow.down.to.line", help: "Pobierz") { save(url) }
+            }
+            iconButton("xmark", help: "Zamknij (Esc)", action: onClose)
+        }
+    }
+
+    private func iconButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(.black.opacity(0.55)))
-                .overlay(Circle().strokeBorder(.white.opacity(0.15)))
-                .contentShape(Circle())
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 24, height: 24)
         }
-        .buttonStyle(.plain)
+        .glassIconButton()
+        .controlSize(.large)
         .help(help)
+        .accessibilityLabel(help)
     }
 
     private func save(_ url: URL) {
@@ -325,9 +431,11 @@ struct ImageViewer: View {
     }
 }
 
-/// Image fitted to the view that zooms with pinch / double-click (up to 8×) and pans when zoomed.
+/// Photo fitted into the view with a margin, zoomable with a trackpad pinch or a double-click
+/// (up to 8×) and pannable when zoomed. A click beside the photo calls `onClickOutside`.
 struct ZoomableImage: NSViewRepresentable {
     let image: NSImage
+    var onClickOutside: () -> Void = {}
 
     func makeNSView(context: Context) -> FitScrollView {
         let scroll = FitScrollView()
@@ -341,23 +449,24 @@ struct ZoomableImage: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.contentView = CenteringClipView()
         scroll.contentView.drawsBackground = false
-        let iv = NSImageView()
-        iv.image = image
-        iv.imageScaling = .scaleProportionallyUpOrDown
-        iv.animates = true
-        scroll.documentView = iv
+        let page = PhotoPage()
+        page.imageView.image = image
+        page.onClickOutside = onClickOutside
+        scroll.documentView = page
         let dbl = NSClickGestureRecognizer(target: scroll, action: #selector(FitScrollView.toggleZoom(_:)))
         dbl.numberOfClicksRequired = 2
-        iv.addGestureRecognizer(dbl)
+        page.imageView.addGestureRecognizer(dbl)
         return scroll
     }
 
     func updateNSView(_ scroll: FitScrollView, context: Context) {
-        (scroll.documentView as? NSImageView)?.image = image
+        guard let page = scroll.documentView as? PhotoPage else { return }
+        page.imageView.image = image
+        page.onClickOutside = onClickOutside
     }
 
     final class FitScrollView: NSScrollView {
-        // the image view always has the visible size at 1×, so magnification zooms the fitted image
+        // the page always has the visible size at 1×, so magnification zooms the fitted photo
         override func tile() {
             super.tile()
             documentView?.setFrameSize(contentSize)
@@ -375,7 +484,45 @@ struct ZoomableImage: NSViewRepresentable {
         }
     }
 
-    /// keeps the image centred instead of pinned to the corner when it's smaller than the view
+    /// The scrollable page: the photo sits in the middle with rounded corners and a margin around it.
+    final class PhotoPage: NSView {
+        let imageView = NSImageView()
+        var onClickOutside: () -> Void = {}
+        private let margin: CGFloat = 56
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            imageView.imageScaling = .scaleProportionallyUpOrDown
+            imageView.animates = true
+            imageView.wantsLayer = true
+            imageView.layer?.cornerRadius = 18
+            imageView.layer?.cornerCurve = .continuous
+            imageView.layer?.masksToBounds = true
+            addSubview(imageView)
+            addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked(_:))))
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layout() {
+            super.layout()
+            imageView.frame = photoRect()
+        }
+
+        /// natural size, scaled down (never up) to fit inside the margin
+        private func photoRect() -> NSRect {
+            let box = bounds.insetBy(dx: margin, dy: margin)
+            guard let size = imageView.image?.size, size.width > 0, size.height > 0, box.width > 0, box.height > 0 else { return box }
+            let scale = min(box.width / size.width, box.height / size.height, 1)
+            let w = size.width * scale, h = size.height * scale
+            return NSRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h).integral
+        }
+
+        @objc private func clicked(_ g: NSClickGestureRecognizer) {
+            if !imageView.frame.contains(g.location(in: self)) { onClickOutside() }
+        }
+    }
+
+    /// keeps the page centred instead of pinned to the corner when it's smaller than the view
     final class CenteringClipView: NSClipView {
         override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
             var rect = super.constrainBoundsRect(proposedBounds)

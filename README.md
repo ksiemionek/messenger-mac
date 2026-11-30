@@ -32,6 +32,9 @@ Nieoficjalny klient: korzystanie z niego może naruszać regulamin Meta.
 ## Skróty
 
 - Enter: wyślij, Shift+Enter: nowa linia, Esc: anuluj odpowiedź/edycję
-- ⌘F: szukaj czatu, ⌥⌘↑/↓: poprzedni/następny czat, ⇧⌘U: oznacz jako nieprzeczytane
+- ⌘F: szukaj czatów i wiadomości we wszystkich rozmowach, ⇧⌘F: szukaj w otwartej rozmowie
+- ⌥⌘↑/↓: poprzedni/następny czat, ⇧⌘U: oznacz jako nieprzeczytane
+- Kliknij wiadomość: godzina wysłania; kliknij zdjęcie: podgląd (szczypnięcie lub dwuklik powiększa)
+- Emotikony typu :( i <3 zamieniają się na emoji przy wysyłaniu (do wyłączenia w Ustawieniach)
 - Najedź na wiadomość: reakcja, odpowiedź, więcej (edycja, usuwanie, kopiowanie)
 - Przeciągnij pliki na rozmowę, żeby je wysłać
