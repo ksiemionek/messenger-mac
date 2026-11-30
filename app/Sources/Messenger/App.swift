@@ -111,3 +111,67 @@ struct MainView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 }
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor var app: AppModel?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // connect right away, even if macOS restores the app without its window
+        MainActor.assumeIsolated {
+            let app = AppModel.shared
+            self.app = app
+            Notifier.shared.app = app
+            app.startIfNeeded()
+        }
+        // closing the window keeps the app running in the background; free what only the window needed
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+            guard let w = note.object as? NSWindow, w.canBecomeMain else { return }
+            MainActor.assumeIsolated { self?.app?.trimMemory() }
+        }
+        UNUserNotificationCenter.current().delegate = Notifier.shared
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { Engine.shared.stop() }
+    }
+}
+
+final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = Notifier()
+    @MainActor weak var app: AppModel?
+
+    @MainActor
+    func post(roomID: String, roomName: String, isDM: Bool, sender: String, preview: String) {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: PrefKey.notifEnabled) else { return }
+        let content = UNMutableNotificationContent()
+        if isDM || roomName.isEmpty {
+            content.title = sender.isEmpty ? roomName : sender
+        } else {
+            content.title = roomName
+            content.subtitle = sender
+        }
+        content.body = d.bool(forKey: PrefKey.notifPreview) ? preview : "Nowa wiadomość"
+        content.sound = d.bool(forKey: PrefKey.notifSound) ? .default : nil
+        content.threadIdentifier = roomID
+        content.userInfo = ["room_id": roomID]
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let roomID = response.notification.request.content.userInfo["room_id"] as? String
+        await MainActor.run {
+            NSApp.activate(ignoringOtherApps: true)
+            for w in NSApp.windows where w.canBecomeMain { w.makeKeyAndOrderFront(nil) }
+            if let roomID { app?.selectedRoomID = roomID }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+}
