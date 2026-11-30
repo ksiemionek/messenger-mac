@@ -44,6 +44,7 @@ struct MessengerApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .sidebar) {}
             CommandMenu("Czaty") {
                 Button("Następny czat") { move(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Button("Poprzedni czat") { move(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
@@ -89,27 +90,25 @@ struct RootView: View {
     }
 }
 
-private struct SidebarCollapsedKey: EnvironmentKey { static let defaultValue = false }
-extension EnvironmentValues {
-    /// the chat list is hidden, so the window buttons sit over the conversation header
-    var sidebarCollapsed: Bool {
-        get { self[SidebarCollapsedKey.self] }
-        set { self[SidebarCollapsedKey.self] = newValue }
+extension View {
+    /// An empty toolbar would be dropped, taking the tall title bar (and the inset window buttons)
+    /// with it; this invisible item keeps it. Its glass capsule is hidden, or it shows as a thin line.
+    @ViewBuilder func keepWindowToolbar() -> some View {
+        if #available(macOS 26, *) {
+            toolbar {
+                ToolbarItem(placement: .navigation) { Color.clear.frame(width: 1, height: 1) }
+                    .sharedBackgroundVisibility(.hidden)
+            }
+        } else {
+            toolbar { ToolbarItem(placement: .navigation) { Color.clear.frame(width: 1, height: 1) } }
+        }
     }
-}
-
-final class ColumnWidths {
-    var sidebar: CGFloat = 0
-    var detail: CGFloat = 0
 }
 
 struct MainView: View {
     @Environment(AppModel.self) private var app
+    /// the chat list is always shown; it can only be resized
     @State private var columns: NavigationSplitViewVisibility = .all
-    /// latest column widths; a plain object so updating it never re-renders the window
-    @State private var widths = ColumnWidths()
-    /// while the sidebar slides away, the chat keeps its final width instead of re-laying out every frame
-    @State private var frozenWidth: CGFloat?
 
     @ViewBuilder private var detail: some View {
         if let room = app.selectedRoom {
@@ -127,51 +126,22 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-                    if w > 1 { widths.sidebar = w }
-                }
-                .navigationSplitViewColumnWidth(min: 280, ideal: 370, max: 480)
+                .toolbar(removing: .sidebarToggle)
+                .keepWindowToolbar()
+                // keep this last: modifiers after it make the split view forget the widths
+                // narrowest is the avatar-only list; SidebarSnap skips the widths in between
+                .navigationSplitViewColumnWidth(min: SidebarSnap.compactWidth, ideal: 370, max: 480)
         } detail: {
-            // The chat lives in an overlay so it can keep a fixed width (pinned right, clipped) while the
-            // sidebar slides, without changing how much room the split view thinks the detail needs.
-            Color.clear
-                .overlay(alignment: .trailing) {
-                    detail
-                        .frame(width: frozenWidth)
-                        .frame(maxWidth: frozenWidth == nil ? .infinity : nil, maxHeight: .infinity)
-                }
-                .clipped()
-                // the chat header sits under the window toolbar, so the clip must reach the top edge too
-                .ignoresSafeArea(.container, edges: .top)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in widths.detail = w }
+            detail
         }
+        // dragging the divider past the minimum would collapse the list; put it back
+        .onAppear { SidebarSnap.install() }
         .onChange(of: columns) { _, new in
-            // with no chat open, hiding the list would leave an empty window
-            if new == .detailOnly && app.selectedRoom == nil {
-                columns = .all
-                return
-            }
-            if new == .detailOnly {
-                // hiding: lay the chat out at its final (wider) width right away, pinned right;
-                // the sliding sidebar uncovers it, so nothing moves inside the chat
-                frozenWidth = widths.detail + widths.sidebar
-                Task {
-                    try? await Task.sleep(for: .milliseconds(450))
-                    frozenWidth = nil
-                }
-            } else {
-                // showing: let the split view resize the chat every frame; that is cheap enough now
-                // and looks natural (received messages follow the sidebar edge, sent ones stay put)
-                frozenWidth = nil
-            }
-        }
-        .onChange(of: app.selectedRoomID) { _, id in
-            if id == nil && columns == .detailOnly { columns = .all }
+            if new != .all { columns = .all }
         }
         .navigationTitle("")
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .environment(\.sidebarCollapsed, columns == .detailOnly)
         .overlay {
             if let path = app.viewerImage {
                 ImageViewer(path: path) {

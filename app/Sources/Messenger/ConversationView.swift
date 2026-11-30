@@ -8,7 +8,6 @@ struct ConversationView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.sidebarCollapsed) private var sidebarCollapsed
     @State private var dropTargeted = false
     @State private var atBottom = true
     @State private var showInfo = false
@@ -149,8 +148,6 @@ struct ConversationView: View {
             .help("Ustawienia czatu")
         }
         .padding(.horizontal, 16)
-        .padding(.leading, sidebarCollapsed ? 132 : 0)
-        .animation(.snappy(duration: 0.25), value: sidebarCollapsed)
         .padding(.vertical, 9)
         .background(theme.titleBar ?? .clear)
         .contentShape(Rectangle())
