@@ -59,6 +59,7 @@ func (e *Engine) router() http.Handler {
 	h("POST /api/rooms/{room}/mute", e.handleMute)
 	h("POST /api/rooms/{room}/backfill", e.handleBackfill)
 	h("POST /api/rooms/{room}/refetch", e.handleRefetch)
+	h("GET /api/search", e.handleSearch)
 	h("GET /api/rooms/{room}/settings", e.handleRoomSettings)
 	h("POST /api/rooms/{room}/theme", e.handleSetTheme)
 	h("POST /api/rooms/{room}/emoji", e.handleSetEmoji)

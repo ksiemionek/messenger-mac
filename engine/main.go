@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	zlog "github.com/rs/zerolog/log"
 	"go.mau.fi/util/dbutil"
 	_ "go.mau.fi/util/dbutil/litestream"
 	"gopkg.in/yaml.v3"
@@ -72,6 +73,9 @@ func main() {
 	}
 	log := zerolog.New(zerolog.MultiLevelWriter(logFile, zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: "15:04:05"})).
 		Level(level).With().Timestamp().Logger()
+	// messagix reports Messenger data it can't parse (e.g. unknown table names) through zerolog's
+	// global logger; send that to our log too instead of an unread stderr
+	zlog.Logger = log.With().Str("component", "messagix-global").Logger()
 
 	e, err := newEngine(*dataDir, token, log)
 	if err != nil {
