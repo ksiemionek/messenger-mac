@@ -11,7 +11,10 @@ echo "→ engine"
 (cd engine && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o "$OUT/messenger-engine" .)
 
 echo "→ app"
-(cd app && swift build -c release --arch arm64)
+# SwiftPM links with the deployment target as the SDK version, which makes macOS run the app in
+# compatibility mode (old window controls, no Liquid Glass). Record the real SDK version instead.
+SDK_VERSION=$(xcrun --show-sdk-version)
+(cd app && swift build -c release --arch arm64 -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION")
 BIN="$(cd app && swift build -c release --arch arm64 --show-bin-path)/Messenger"
 
 echo "→ bundle"
