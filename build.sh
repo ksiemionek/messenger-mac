@@ -5,7 +5,12 @@ cd "$(dirname "$0")"
 ROOT=$(pwd)
 OUT="$ROOT/build"
 APP="$OUT/Messenger.app"
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+# full Xcode is needed (Command Line Tools lack the macOS SDK features the app uses);
+# CI points DEVELOPER_DIR at its own Xcode
+if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app ]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+VERSION=${VERSION:-1.0}
 
 echo "→ engine"
 (cd engine && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o "$OUT/messenger-engine" .)
@@ -45,7 +50,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Messenger</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>

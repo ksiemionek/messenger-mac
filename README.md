@@ -9,6 +9,22 @@
 Dane (sesja, wiadomości, media) leżą w `~/Library/Application Support/local.messenger.native/`.
 Log silnika: `engine.log` w tym samym folderze.
 
+## Pobieranie
+
+Gotowe buildy są w zakładce [Releases](https://github.com/ksiemionek/messenger-mac/releases)
+(macOS 15 lub nowszy, Mac z Apple Silicon). Rozpakuj zip i przenieś **Messenger.app** do Aplikacji.
+
+Aplikacja nie jest podpisana certyfikatem Apple, więc przy pierwszym uruchomieniu macOS ją zablokuje.
+Otwórz wtedy Ustawienia systemowe → Prywatność i ochrona i kliknij „Otwórz mimo to” albo wpisz w Terminalu:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Messenger.app
+```
+
+Buildy powstają automatycznie w GitHub Actions (`.github/workflows/release.yml`): każdy push na `main`
+sprawdza, czy aplikacja się buduje, a wypchnięcie taga, np. `git tag v1.1 && git push origin v1.1`,
+publikuje nową wersję w Releases.
+
 ## Budowanie
 
 Wymagania: macOS 15 lub nowszy na Macu z Apple Silicon, Xcode oraz Go 1.26+ (`brew install go`).

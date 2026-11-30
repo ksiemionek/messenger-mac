@@ -1,0 +1,59 @@
+# Builds Messenger.app on GitHub's macOS runners. Every push to main checks that it still builds
+# (the zip is kept as a workflow artifact); pushing a tag like v1.2 publishes it as a GitHub Release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26   # Apple Silicon, with Xcode 26 (needed for the Liquid Glass APIs)
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Fetch and patch mautrix-meta
+        run: ./scripts/setup-vendor.sh
+
+      - name: Build
+        run: |
+          export DEVELOPER_DIR="$(xcode-select -p)"
+          xcodebuild -version
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          ./build.sh
+
+      - name: Package
+        run: |
+          NAME="Messenger-${GITHUB_REF_NAME//\//-}-arm64.zip"
+          ditto -c -k --keepParent build/Messenger.app "$NAME"
+          echo "ZIP=$NAME" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Messenger-arm64
+          path: ${{ env.ZIP }}
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ZIP" --title "Messenger $GITHUB_REF_NAME" --generate-notes \
+            --notes-file - <<'NOTES'
+          Pobierz `Messenger-…-arm64.zip`, rozpakuj i przenieś **Messenger.app** do folderu Aplikacje.
+          Wymaga macOS 15 lub nowszego na Macu z Apple Silicon.
+
+          Aplikacja nie jest podpisana certyfikatem Apple, więc przy pierwszym uruchomieniu macOS ją zablokuje.
+          Otwórz wtedy Ustawienia systemowe → Prywatność i ochrona i kliknij „Otwórz mimo to”
+          albo wpisz w Terminalu: `xattr -dr com.apple.quarantine /Applications/Messenger.app`
+          NOTES
