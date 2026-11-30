@@ -381,7 +381,7 @@ struct ImageViewer: View {
                 .onTapGesture(perform: onClose)
             if let image {
                 // fills the window so a pinch zooms the photo across all of it
-                ZoomableImage(image: image, onClickOutside: onClose)
+                ZoomableImage(image: image, onClickOutside: onClose, menu: menuActions)
             } else {
                 ProgressView().controlSize(.large).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -396,6 +396,12 @@ struct ImageViewer: View {
             guard let url = Engine.shared.mediaURL(path) else { return }
             image = await ImageCache.shared.load(url)
         }
+    }
+
+    /// right-click on the photo
+    private var menuActions: [(String, () -> Void)] {
+        guard let url = Engine.shared.mediaURL(path) else { return [] }
+        return [("Kopiuj obraz", { Task { await ImageClipboard.copy(url) } }), ("Zapisz plik…", { save(url) })]
     }
 
     private var buttons: some View {
@@ -434,6 +440,8 @@ struct ImageViewer: View {
 struct ZoomableImage: NSViewRepresentable {
     let image: NSImage
     var onClickOutside: () -> Void = {}
+    /// items of the photo's right-click menu
+    var menu: [(String, () -> Void)] = []
 
     func makeNSView(context: Context) -> FitScrollView {
         let scroll = FitScrollView()
@@ -450,6 +458,7 @@ struct ZoomableImage: NSViewRepresentable {
         let page = PhotoPage()
         page.imageView.image = image
         page.onClickOutside = onClickOutside
+        page.setMenu(menu)
         scroll.documentView = page
         let dbl = NSClickGestureRecognizer(target: scroll, action: #selector(FitScrollView.toggleZoom(_:)))
         dbl.numberOfClicksRequired = 2
@@ -461,6 +470,7 @@ struct ZoomableImage: NSViewRepresentable {
         guard let page = scroll.documentView as? PhotoPage else { return }
         page.imageView.image = image
         page.onClickOutside = onClickOutside
+        page.setMenu(menu)
     }
 
     final class FitScrollView: NSScrollView {
@@ -518,6 +528,24 @@ struct ZoomableImage: NSViewRepresentable {
         @objc private func clicked(_ g: NSClickGestureRecognizer) {
             if !imageView.frame.contains(g.location(in: self)) { onClickOutside() }
         }
+
+        func setMenu(_ items: [(String, () -> Void)]) {
+            guard !items.isEmpty else { imageView.menu = nil; return }
+            let menu = NSMenu()
+            for (title, action) in items { menu.addItem(ClosureMenuItem(title: title, action: action)) }
+            imageView.menu = menu
+        }
+    }
+
+    final class ClosureMenuItem: NSMenuItem {
+        private let handler: () -> Void
+        init(title: String, action handler: @escaping () -> Void) {
+            self.handler = handler
+            super.init(title: title, action: #selector(run), keyEquivalent: "")
+            target = self
+        }
+        required init(coder: NSCoder) { fatalError() }
+        @objc private func run() { handler() }
     }
 
     /// keeps the page centred instead of pinned to the corner when it's smaller than the view

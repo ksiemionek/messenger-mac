@@ -24,6 +24,20 @@ struct MaxWidth: Layout {
     }
 }
 
+/// Copies a full-size image from the engine to the clipboard.
+enum ImageClipboard {
+    /// GIFs also keep their original data so they stay animated where that's supported.
+    static func copy(_ url: URL) async {
+        guard let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([image])
+        if data.starts(with: Array("GIF8".utf8)) {
+            pb.setData(data, forType: NSPasteboard.PasteboardType("com.compuserve.gif"))
+        }
+    }
+}
+
 /// Text with clickable links. NSDataDetector is costly to create and run, so it is shared and its results cached.
 enum Linkifier {
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
@@ -383,6 +397,9 @@ struct MessageRow: View, Equatable {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(msg.body, forType: .string)
                 }
+            }
+            if let m = msg.media, let url = Engine.shared.mediaURL(m.url), msg.kind == "image" || msg.kind == "sticker" {
+                Button("Kopiuj obraz") { Task { await ImageClipboard.copy(url) } }
             }
             if let m = msg.media, let url = Engine.shared.mediaURL(m.url) {
                 Button("Zapisz plik…") { saveMedia(url, name: m.name ?? "plik") }
