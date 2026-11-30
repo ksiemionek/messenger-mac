@@ -29,26 +29,11 @@ struct SidebarView: View {
         .background(searchShortcut)
     }
 
-    private var menu: some View {
-        @Bindable var app = app
-        return Menu {
-            Toggle("Pokaż archiwum", isOn: $app.showArchived)
-            Divider()
-            Button("Wyloguj") { Task { await app.logout() } }
-        } label: {
-            Image(systemName: "ellipsis.circle").font(.system(size: 17))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-    }
-
     private var header: some View {
         HStack {
             Text(app.showArchived ? "Archiwum" : "Czaty")
                 .font(.system(size: 24, weight: .bold))
             Spacer()
-            menu
         }
         .padding(.leading, 20).padding(.trailing, 18)
         .padding(.top, 8)
@@ -73,57 +58,53 @@ struct SidebarView: View {
         .padding(.bottom, 8)
     }
 
+    /// A plain scroll view rather than a List: a List row gets the system's blue context-menu outline,
+    /// which doesn't line up with the row's own rounded highlight.
     private var list: some View {
-        // selection is drawn by the row itself: the system one turns accent-blue whenever the list has focus
-        List {
-            ForEach(app.filteredRooms) { room in
-                RoomRow(room: room, typing: !app.typingNames(in: room.roomId).isEmpty,
-                        selected: app.selectedRoomID == room.roomId, compact: compact)
-                    .onTapGesture { app.selectedRoomID = room.roomId }
-                    .listRowInsets(EdgeInsets(top: 1, leading: 2, bottom: 1, trailing: 2))
-                    .listRowSeparator(.hidden)
-                    .contextMenu {
-                        if room.isUnread {
-                            Button("Oznacz jako przeczytane") { app.markRead(room.roomId) }
-                        } else {
-                            Button("Oznacz jako nieprzeczytane") { app.markUnread(room.roomId) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(app.filteredRooms) { room in
+                    RoomRow(room: room, typing: !app.typingNames(in: room.roomId).isEmpty,
+                            selected: app.selectedRoomID == room.roomId, compact: compact)
+                        .onTapGesture { app.selectedRoomID = room.roomId }
+                        .contextMenu {
+                            if room.isUnread {
+                                Button("Oznacz jako przeczytane") { app.markRead(room.roomId) }
+                            } else {
+                                Button("Oznacz jako nieprzeczytane") { app.markUnread(room.roomId) }
+                            }
+                            Button(room.isMuted ? "Włącz powiadomienia" : "Wycisz powiadomienia") {
+                                app.setMuted(room.roomId, !room.isMuted)
+                            }
                         }
-                        Button(room.isMuted ? "Włącz powiadomienia" : "Wycisz powiadomienia") {
-                            app.setMuted(room.roomId, !room.isMuted)
-                        }
+                }
+                if !compact, !app.search.trimmingCharacters(in: .whitespaces).isEmpty, app.search.count >= 2 {
+                    HStack(spacing: 6) {
+                        Text("Wiadomości").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        if app.searchingMessages { ProgressView().controlSize(.mini) }
                     }
-            }
-            if !compact, !app.search.trimmingCharacters(in: .whitespaces).isEmpty, app.search.count >= 2 {
-                Section {
+                    .padding(.horizontal, 8).padding(.top, 12).padding(.bottom, 2)
                     ForEach(app.messageResults) { r in
                         SearchResultRow(result: r, room: app.rooms.first { $0.roomId == r.roomId })
                             .onTapGesture { app.open(r) }
-                            .listRowInsets(EdgeInsets(top: 1, leading: 2, bottom: 1, trailing: 2))
-                            .listRowSeparator(.hidden)
-                    }
-                } header: {
-                    HStack {
-                        Text("Wiadomości")
-                        if app.searchingMessages { ProgressView().controlSize(.mini) }
                     }
                 }
-            }
-            if app.filteredRooms.isEmpty && (app.search.isEmpty || (app.messageResults.isEmpty && !app.searchingMessages)) {
-                VStack(spacing: 8) {
-                    if app.rooms.isEmpty {
-                        ProgressView()
-                        if !compact { Text("Synchronizowanie czatów…").foregroundStyle(.secondary).font(.callout) }
-                    } else if !compact {
-                        Text("Brak wyników").foregroundStyle(.secondary)
+                if app.filteredRooms.isEmpty && (app.search.isEmpty || (app.messageResults.isEmpty && !app.searchingMessages)) {
+                    VStack(spacing: 8) {
+                        if app.rooms.isEmpty {
+                            ProgressView()
+                            if !compact { Text("Synchronizowanie czatów…").foregroundStyle(.secondary).font(.callout) }
+                        } else if !compact {
+                            Text(app.showArchived ? "Brak zarchiwizowanych czatów" : "Brak wyników").foregroundStyle(.secondary)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 40)
-                .listRowSeparator(.hidden)
             }
+            .padding(.horizontal, compact ? 6 : 10)
+            .padding(.bottom, 8)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
     }
 
     private var searchShortcut: some View {

@@ -45,7 +45,15 @@ struct MessengerApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .sidebar) {}
+            CommandGroup(before: .appTermination) {
+                Button("Wyloguj…") { confirmLogout() }
+                    .disabled(app.phase != .ready)
+                Divider()
+            }
             CommandMenu("Czaty") {
+                Toggle("Pokaż archiwum", isOn: $app.showArchived)
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                Divider()
                 Button("Następny czat") { move(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Button("Poprzedni czat") { move(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
                 Divider()
@@ -55,6 +63,16 @@ struct MessengerApp: App {
                 .keyboardShortcut("u", modifiers: [.command, .shift])
             }
         }
+    }
+
+    @MainActor private func confirmLogout() {
+        let alert = NSAlert()
+        alert.messageText = "Wylogować się z Messengera?"
+        alert.informativeText = "Sesja zostanie zamknięta. Żeby znów korzystać z aplikacji, trzeba będzie zalogować się ponownie."
+        alert.addButton(withTitle: "Wyloguj")
+        alert.addButton(withTitle: "Anuluj")
+        alert.buttons.first?.hasDestructiveAction = true
+        if alert.runModal() == .alertFirstButtonReturn { Task { await app.logout() } }
     }
 
     @MainActor private func move(_ d: Int) {
