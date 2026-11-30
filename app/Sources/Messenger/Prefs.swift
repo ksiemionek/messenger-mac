@@ -183,3 +183,102 @@ struct ChatTheme: Identifiable, Hashable {
 }
 
 // MARK: - Settings window
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            GeneralSettings().tabItem { Label("Ogólne", systemImage: "gearshape") }
+            NotificationSettings().tabItem { Label("Powiadomienia", systemImage: "bell") }
+            ReactionSettings().tabItem { Label("Reakcje", systemImage: "face.smiling") }
+        }
+        .frame(width: 480, height: 340)
+    }
+}
+
+private struct GeneralSettings: View {
+    @AppStorage(PrefKey.appearance) private var appearance = "system"
+    @AppStorage(PrefKey.textScale) private var textScale = 1.0
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Form {
+            Picker("Wygląd", selection: $appearance) {
+                Text("Systemowy").tag("system")
+                Text("Jasny").tag("light")
+                Text("Ciemny").tag("dark")
+            }
+            Picker("Rozmiar tekstu", selection: $textScale) {
+                Text("Mały").tag(0.9)
+                Text("Normalny").tag(1.0)
+                Text("Duży").tag(1.15)
+                Text("Bardzo duży").tag(1.3)
+            }
+            Section("Konto") {
+                if let user = app.status?.user {
+                    LabeledContent("Zalogowano jako", value: user.name)
+                }
+                Button("Wyloguj…", role: .destructive) { Task { await app.logout() } }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct NotificationSettings: View {
+    @AppStorage(PrefKey.notifEnabled) private var enabled = true
+    @AppStorage(PrefKey.notifSound) private var sound = true
+    @AppStorage(PrefKey.notifPreview) private var preview = true
+
+    var body: some View {
+        Form {
+            Toggle("Pokazuj powiadomienia o nowych wiadomościach", isOn: $enabled)
+            Toggle("Dźwięk powiadomień", isOn: $sound).disabled(!enabled)
+            Toggle("Pokazuj treść wiadomości w powiadomieniu", isOn: $preview).disabled(!enabled)
+            Text("Pojedyncze czaty wyciszysz w ich ustawieniach (ikona ⓘ w nagłówku rozmowy) albo prawym przyciskiem na liście czatów.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct ReactionSettings: View {
+    var body: some View {
+        Form {
+            Section("Szybkie reakcje") {
+                Text("Te emoji pojawiają się na górze panelu reakcji. Kliknij miejsce, a potem wybierz nowe emoji.")
+                    .font(.caption).foregroundStyle(.secondary)
+                QuickReactionsEditor()
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct QuickReactionsEditor: View {
+    @AppStorage(PrefKey.quickReactions) private var raw = Prefs.defaultQuickReactions.joined(separator: "|")
+    @State private var editingSlot: Int?
+
+    var body: some View {
+        let list = Prefs.split(raw)
+        HStack(spacing: 8) {
+            ForEach(Array(list.enumerated()), id: \.offset) { i, e in
+                Button { editingSlot = i } label: {
+                    Text(e).font(.system(size: 26))
+                        .frame(width: 44, height: 44)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: Binding(get: { editingSlot == i }, set: { if !$0 { editingSlot = nil } })) {
+                    EmojiPickerView(mode: .insert) { picked in
+                        var l = Prefs.split(raw)
+                        if i < l.count { l[i] = picked }
+                        raw = l.joined(separator: "|")
+                        editingSlot = nil
+                    }
+                }
+            }
+            Spacer()
+            Button("Przywróć domyślne") { raw = Prefs.defaultQuickReactions.joined(separator: "|") }
+        }
+    }
+}
