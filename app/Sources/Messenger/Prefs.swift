@@ -9,6 +9,7 @@ enum PrefKey {
     static let notifPreview = "notifPreview"
     static let appearance = "appearance"
     static let textScale = "textScale"
+    static let emoticons = "emoticons"
     static func theme(_ room: String) -> String { "theme." + room }
     static func quickEmoji(_ room: String) -> String { "quick." + room }
 }
@@ -23,6 +24,7 @@ enum Prefs {
             PrefKey.notifPreview: true,
             PrefKey.appearance: "system",
             PrefKey.textScale: 1.0,
+            PrefKey.emoticons: true,
             PrefKey.quickReactions: defaultQuickReactions.joined(separator: "|"),
         ])
     }
@@ -198,6 +200,7 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @AppStorage(PrefKey.appearance) private var appearance = "system"
     @AppStorage(PrefKey.textScale) private var textScale = 1.0
+    @AppStorage(PrefKey.emoticons) private var emoticons = true
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -213,6 +216,7 @@ private struct GeneralSettings: View {
                 Text("Duży").tag(1.15)
                 Text("Bardzo duży").tag(1.3)
             }
+            Toggle("Zamieniaj emotikony na emoji, np. :( → 🙁", isOn: $emoticons)
             Section("Konto") {
                 if let user = app.status?.user {
                     LabeledContent("Zalogowano jako", value: user.name)

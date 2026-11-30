@@ -226,7 +226,8 @@ final class ConversationModel {
     }
 
     func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if UserDefaults.standard.bool(forKey: PrefKey.emoticons) { text = Emoticons.replace(text) }
         if !pending.isEmpty && editing == nil {
             let files = pending
             pending = []
