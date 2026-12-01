@@ -84,7 +84,7 @@ struct SidebarView: View {
             Button { app.composingNew = true } label: {
                 // a bare icon like the phone app's, its right edge on the search field's right edge
                 ComposeGlyph()
-                    .frame(width: 22, height: 22)
+                    .frame(width: 19, height: 19)
                     .frame(height: 32)
                     .contentShape(Rectangle().inset(by: -6))
             }

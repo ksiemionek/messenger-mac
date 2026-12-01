@@ -290,12 +290,16 @@ struct ConversationView: View {
                     Button {
                         withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
                     } label: {
+                        // a solid round button like the phone app's, not Liquid Glass
                         Image(systemName: "arrow.down")
-                            .font(.system(size: 14, weight: .bold))
-                            .frame(width: 24, height: 24)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(theme.iconTint)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(scheme == .dark ? Color(white: 0.17) : .white))
+                            .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+                            .contentShape(Circle())
                     }
-                    .glassIconButton()
-                    .controlSize(.large)
+                    .buttonStyle(PlainIconButtonStyle())
                     .accessibilityLabel("Przewiń na dół")
                     .padding(16)
                 }
