@@ -41,7 +41,8 @@ struct ConversationView: View {
             if !theme.hasBackground { Divider() }
             if searching { searchBar; Divider() }
             VStack(spacing: 0) {
-                messageList
+                // the scroll view draws into its top inset, i.e. over the header, unless clipped
+                messageList.clipped()
                 ComposerView(conv: conv, theme: theme, quickEmoji: conv.quickEmoji)
             }
             .background { ThemeBackground(theme: theme) }
@@ -100,7 +101,8 @@ struct ConversationView: View {
             }
             return true
         }
-        .onAppear { if room.isUnread { app.markRead(room.roomId) } }
+        // only while the app is in front: a chat reopened at launch in the background stays unread until looked at
+        .onAppear { if room.isUnread && NSApp.isActive { app.markRead(room.roomId) } }
         .task {
             conv.activate()   // messages may have been released to save memory
             await conv.loadSettings()
@@ -145,10 +147,13 @@ struct ConversationView: View {
                 }
             }
             Spacer()
+            // bare icons like the phone app's, 17 pt apart and from the edge
             Button(action: openSearch) {
-                Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).frame(width: 22, height: 22)
+                Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
+                    .frame(height: 30).contentShape(Rectangle().inset(by: -6))
             }
-            .glassIconButton()
+            .buttonStyle(PlainIconButtonStyle())
+            .padding(.trailing, 7)
             .foregroundStyle(theme.titleBarTint ?? theme.accent)
             .keyboardShortcut("f", modifiers: [.command, .shift])
             .help("Szukaj w rozmowie (⇧⌘F)")
@@ -156,14 +161,19 @@ struct ConversationView: View {
                 Image(systemName: "bell.slash.fill").foregroundStyle(.secondary).help("Powiadomienia wyciszone")
             }
             Button(action: toggleInfo) {
-                Image(systemName: "info").font(.system(size: 14, weight: .semibold)).frame(width: 22, height: 22)
+                Image(systemName: "info.circle").font(.system(size: 18, weight: .medium))
+                    .frame(height: 30).contentShape(Rectangle().inset(by: -6))
             }
-            .glassIconButton()
+            .buttonStyle(PlainIconButtonStyle())
             .foregroundStyle(theme.titleBarTint ?? theme.accent)
             .help("Ustawienia czatu")
+            // the 18 pt icons have 17 pt above and below them, so the last one ends 17 pt from the edge too
+            .padding(.trailing, 9)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        // as tall as the window's title bar strip (52 pt, the traffic lights centred at 26), so it reads as
+        // its continuation; the 36 pt avatar then has 8 pt above and below, and the same 8 pt at the side
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
         .background(theme.titleBar ?? .clear)
         .contentShape(Rectangle())
         .gesture(WindowDragGesture())

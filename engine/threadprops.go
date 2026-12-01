@@ -22,6 +22,7 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/connector"
 	"go.mau.fi/mautrix-meta/pkg/messagix/graphql"
+	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
@@ -367,6 +368,18 @@ type RoomSettings struct {
 	Encrypted   bool       `json:"encrypted"`
 	ProfileURL  string     `json:"profile_url,omitempty"`
 	ThreadURL   string     `json:"thread_url,omitempty"`
+	// chat management
+	IsDM             bool     `json:"is_dm"`
+	DMUserID         string   `json:"dm_user_id,omitempty"`
+	Blocked          bool     `json:"blocked"`
+	MessageRequest   bool     `json:"message_request"`
+	DisappearSeconds int64    `json:"disappear_seconds"`
+	IsAdmin          bool     `json:"is_admin"`
+	Admins           []string `json:"admins"`
+	AdminsKnown      bool     `json:"admins_known"`
+	CanChangePhoto   bool     `json:"can_change_photo"`
+	CanDeleteForMe   bool     `json:"can_delete_for_me"`
+	Left             bool     `json:"left"`
 }
 
 func (e *Engine) roomSettings(ctx context.Context, roomID id.RoomID) (*RoomSettings, error) {
@@ -417,6 +430,7 @@ func (e *Engine) roomSettings(ctx context.Context, roomID id.RoomID) (*RoomSetti
 	if out.Encrypted {
 		out.ThreadURL = "https://www.facebook.com/messages/e2ee/t/" + string(ref.portal.ID)
 	}
+	e.fillManageSettings(ctx, ref, out)
 	return out, nil
 }
 
@@ -791,7 +805,7 @@ func (t *rawTask) GetLabel() string             { return t.label }
 func (t *rawTask) Create() (any, string)        { return t.payload, t.queue }
 func (t *rawTask) MarshalJSON() ([]byte, error) { return json.Marshal(t.payload) }
 
-func (e *Engine) runTask(ctx context.Context, ref *threadRef, t *rawTask) error {
+func (e *Engine) runTask(ctx context.Context, ref *threadRef, t socket.Task) error {
 	if ref.client == nil || ref.client.Client == nil {
 		return errors.New("not connected to Messenger")
 	}

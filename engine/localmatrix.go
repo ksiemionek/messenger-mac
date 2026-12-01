@@ -146,7 +146,7 @@ func (lm *LocalMatrix) ParseContentURI(ctx context.Context, uri id.ContentURIStr
 }
 
 func (lm *LocalMatrix) GetPowerLevels(ctx context.Context, roomID id.RoomID) (*event.PowerLevelsEventContent, error) {
-	return &event.PowerLevelsEventContent{}, nil
+	return lm.store.PowerLevels(ctx, roomID), nil
 }
 
 func (lm *LocalMatrix) GetMembers(ctx context.Context, roomID id.RoomID) (map[id.UserID]*event.MemberEventContent, error) {
@@ -309,6 +309,10 @@ func (lm *LocalMatrix) applyState(ctx context.Context, roomID id.RoomID, eventTy
 	case event.StateMember:
 		if c, ok := content.Parsed.(*event.MemberEventContent); ok {
 			return lm.store.SetMember(ctx, roomID, id.UserID(stateKey), c)
+		}
+	case event.StatePowerLevels:
+		if c, ok := content.Parsed.(*event.PowerLevelsEventContent); ok {
+			return lm.store.SetPowerLevels(ctx, roomID, c)
 		}
 	}
 	return nil

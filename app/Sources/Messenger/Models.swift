@@ -16,8 +16,11 @@ struct Room: Codable, Identifiable, Hashable {
     var mutedUntil: Int64
     var archived: Bool
     var myReadTs: Int64
+    /// a message request waiting to be accepted
+    var request: Bool?
 
     var id: String { roomId }
+    var isRequest: Bool { request == true }
     var isUnread: Bool { unread > 0 || markedUnread }
     var isMuted: Bool { mutedUntil > Int64(Date().timeIntervalSince1970 * 1000) }
     var displayName: String { name.isEmpty ? "Rozmowa" : name }
@@ -93,6 +96,10 @@ struct Message: Codable, Identifiable, Hashable {
 
     var id: String { eventId }
     var date: Date { Date(timeIntervalSince1970: TimeInterval(ts) / 1000) }
+    /// Messenger's own notes in the timeline ("X removed Y from the group", "X changed the photo").
+    var isSystem: Bool {
+        kind == "notice" && !body.hasPrefix("Failed to transfer") && !body.hasPrefix("Unsupported message")
+    }
     var isOnlyEmoji: Bool {
         guard kind == "text", media == nil, replyTo == nil else { return false }
         let t = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -135,7 +142,10 @@ struct Member: Codable, Hashable, Identifiable {
     var name: String
     var avatar: String
     var nickname: String?
+    var admin: Bool?
     var id: String { userId }
+    var isMe: Bool { userId == "@me:local" }
+    var isAdmin: Bool { admin == true }
 }
 
 struct MembersResponse: Decodable { var members: [Member] }
@@ -167,6 +177,7 @@ struct StatusUser: Codable, Hashable {
     var id: String
     var name: String
     var avatar: String
+    var mxid: String?
 }
 
 struct EngineStatus: Decodable {
@@ -223,4 +234,16 @@ struct RoomSettings: Codable, Hashable {
     var encrypted: Bool
     var profileUrl: String?
     var threadUrl: String?
+    // chat management
+    var isDm: Bool?
+    var dmUserId: String?
+    var blocked: Bool?
+    var messageRequest: Bool?
+    var disappearSeconds: Int64?
+    var isAdmin: Bool?
+    var admins: [String]?
+    var adminsKnown: Bool?
+    var canChangePhoto: Bool?
+    var canDeleteForMe: Bool?
+    var left: Bool?
 }

@@ -8,7 +8,11 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !compact { header; searchField }
+            if !compact {
+                header; searchField
+                if app.search.isEmpty && !app.showArchived { tabs }
+                UpdateBanner()
+            }
 
             if let label = app.connectionLabel {
                 HStack(spacing: 6) {
@@ -29,11 +33,58 @@ struct SidebarView: View {
         .background(searchShortcut)
     }
 
+    /// Tabs under the search field, like the phone app's: all chats, unread only, message requests.
+    private var tabs: some View {
+        HStack(spacing: 6) {
+            tab("Wszystkie", on: !app.unreadOnly && !app.showRequests) { app.unreadOnly = false; app.showRequests = false }
+            tab("Nieprzeczytane", on: app.unreadOnly) { app.unreadOnly = true }
+            if app.requestCount > 0 || app.showRequests {
+                tab("Prośby", count: app.requestCount, on: app.showRequests) { app.showRequests = true }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
+    }
+
+    private func tab(_ title: String, count: Int = 0, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                if count > 0 { Text("\(count)").foregroundStyle(on ? Color.accentColor.opacity(0.8) : .secondary) }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1).fixedSize()
+            .foregroundStyle(on ? Color.accentColor : .primary)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(on ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var header: some View {
-        HStack {
+        HStack(spacing: 6) {
+            if app.showArchived {
+                Button { app.showArchived = false } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 17, weight: .semibold))
+                        .frame(height: 32).contentShape(Rectangle().inset(by: -6))
+                }
+                .buttonStyle(PlainIconButtonStyle())
+                .help("Wróć do czatów")
+            }
             Text(app.showArchived ? "Archiwum" : "Czaty")
                 .font(.system(size: 24, weight: .bold))
             Spacer()
+            Button { app.composingNew = true } label: {
+                // a bare icon like the phone app's, its right edge on the search field's right edge
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(height: 32)
+                    .contentShape(Rectangle().inset(by: -6))
+            }
+            .buttonStyle(PlainIconButtonStyle())
+            .help("Nowa wiadomość (⌘N)")
         }
         .padding(.leading, 20).padding(.trailing, 18)
         .padding(.top, 8)
@@ -68,6 +119,10 @@ struct SidebarView: View {
                             selected: app.selectedRoomID == room.roomId, compact: compact)
                         .onTapGesture { app.selectedRoomID = room.roomId }
                         .contextMenu {
+                            if room.isRequest {
+                                Button("Akceptuj prośbę") { app.acceptRequest(room.roomId) }
+                                Divider()
+                            }
                             if room.isUnread {
                                 Button("Oznacz jako przeczytane") { app.markRead(room.roomId) }
                             } else {
@@ -76,6 +131,11 @@ struct SidebarView: View {
                             Button(room.isMuted ? "Włącz powiadomienia" : "Wycisz powiadomienia") {
                                 app.setMuted(room.roomId, !room.isMuted)
                             }
+                            Divider()
+                            if !room.isDm {
+                                Button("Opuść czat…") { app.leaveChat(room) }
+                            }
+                            Button("Usuń czat…", role: .destructive) { app.deleteChat(room) }
                         }
                 }
                 if !compact, !app.search.trimmingCharacters(in: .whitespaces).isEmpty, app.search.count >= 2 {
@@ -95,7 +155,7 @@ struct SidebarView: View {
                             ProgressView()
                             if !compact { Text("Synchronizowanie czatów…").foregroundStyle(.secondary).font(.callout) }
                         } else if !compact {
-                            Text(app.showArchived ? "Brak zarchiwizowanych czatów" : "Brak wyników").foregroundStyle(.secondary)
+                            Text(app.showRequests ? "Brak próśb o wiadomość" : app.unreadOnly ? "Brak nieprzeczytanych czatów" : app.showArchived ? "Brak zarchiwizowanych czatów" : "Brak wyników").foregroundStyle(.secondary)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -218,5 +278,41 @@ struct SearchResultRow: View {
         )
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+    }
+}
+
+/// "A new version is out" above the chat list, while one is available and not dismissed.
+struct UpdateBanner: View {
+    private var updater: Updater { .shared }
+
+    var body: some View {
+        if let r = updater.available, updater.dismissedVersion != r.version {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill").font(.system(size: 20)).foregroundStyle(Color.mxBlue)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Dostępna wersja \(r.version)").font(.system(size: 12.5, weight: .semibold))
+                    switch updater.state {
+                    case .downloading: Text("Pobieranie…").font(.system(size: 11)).foregroundStyle(.secondary)
+                    case .installing: Text("Instalowanie…").font(.system(size: 11)).foregroundStyle(.secondary)
+                    case .failed(let e): Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
+                    default: Text("Masz \(updater.current)").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                if updater.state == .downloading || updater.state == .installing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Zainstaluj") { updater.install() }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
+                    Button { updater.dismissedVersion = r.version } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Ukryj")
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.12)))
+            .padding(.horizontal, 18).padding(.bottom, 8)
+        }
     }
 }

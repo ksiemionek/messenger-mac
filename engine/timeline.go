@@ -27,6 +27,7 @@ type RoomSummary struct {
 	MutedUntil   int64     `json:"muted_until"`
 	Archived     bool      `json:"archived"`
 	MyReadTS     int64     `json:"my_read_ts"`
+	Request      bool      `json:"request,omitempty"`
 }
 
 const roomQuery = `
@@ -35,7 +36,8 @@ SELECT r.room_id, r.name, r.avatar, r.is_dm, r.created_ts, r.my_read_ts, r.marke
 	COALESCE((SELECT e.ts FROM lm_event e WHERE e.room_id=r.room_id AND e.rel_type='' AND e.type IN ('m.room.message','m.sticker') ORDER BY e.ts DESC, e.seq DESC LIMIT 1), 0),
 	COALESCE((SELECT e.event_id FROM lm_event e WHERE e.room_id=r.room_id AND e.rel_type='' AND e.type IN ('m.room.message','m.sticker') ORDER BY e.ts DESC, e.seq DESC LIMIT 1), ''),
 	(SELECT COUNT(*) FROM (SELECT 1 FROM lm_event e WHERE e.room_id=r.room_id AND e.rel_type='' AND e.type IN ('m.room.message','m.sticker')
-		AND e.sender<>'@me:local' AND e.redacted=0 AND e.ts>r.my_read_ts LIMIT 100))
+		AND e.sender<>'@me:local' AND e.redacted=0 AND e.ts>r.my_read_ts LIMIT 100)),
+	COALESCE((SELECT p.message_request FROM portal p WHERE p.mxid=r.room_id LIMIT 1), 0)
 FROM lm_room r`
 
 func (lm *LocalMatrix) listRooms(ctx context.Context, where string, args ...any) ([]*RoomSummary, error) {
@@ -53,7 +55,7 @@ func (lm *LocalMatrix) listRooms(ctx context.Context, where string, args ...any)
 		var createdTS int64
 		var lastID string
 		err = rows.Scan(&r.RoomID, &r.Name, &r.Avatar, &r.IsDM, &createdTS, &r.MyReadTS, &r.MarkedUnread, &r.MutedUntil, &r.Archived,
-			&r.MemberCount, &r.LastTS, &lastID, &r.Unread)
+			&r.MemberCount, &r.LastTS, &lastID, &r.Unread, &r.Request)
 		if err != nil {
 			rows.Close()
 			return nil, err

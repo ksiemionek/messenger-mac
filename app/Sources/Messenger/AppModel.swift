@@ -22,8 +22,12 @@ final class AppModel {
                 conversation(for: id).activate()
                 trimConversations(keeping: id)
             }
+            // reopened on the next launch
+            if selectedRoomID != oldValue { UserDefaults.standard.set(selectedRoomID, forKey: PrefKey.lastRoom) }
         }
     }
+    /// the chat that was open when the app quit is opened again once the chat list first loads
+    @ObservationIgnored private var restoredLastRoom = false
     var search = "" { didSet { if search != oldValue { scheduleMessageSearch() } } }
     /// messages matching `search`, newest first, from all chats
     var messageResults: [SearchResult] = []
@@ -33,7 +37,17 @@ final class AppModel {
     var pendingJump: JumpRequest?
     /// photo shown full-window over the app (media path), nil when closed
     var viewerImage: String?
-    var showArchived = false
+    var showArchived = false { didSet { if showArchived { showRequests = false; unreadOnly = false } } }
+    /// message picked for "Przekaż…"; shows the forward sheet while set
+    var forwarding: Message?
+    /// shows the "Nowa wiadomość" sheet
+    var composingNew = false
+    /// people to start the new-chat sheet with ("create a group with…")
+    var composePreset: [Person] = []
+    /// the chat list shows message requests instead of the inbox
+    var showRequests = false { didSet { if showRequests { showArchived = false; unreadOnly = false } } }
+    /// the "Nieprzeczytane" tab: only chats with unread messages
+    var unreadOnly = false { didSet { if unreadOnly { showRequests = false } } }
     var loginError: String?
     var loginBusy = false
     /// Facebook ended the session; the login screen explains that chats are kept
@@ -55,7 +69,9 @@ final class AppModel {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         return rooms.filter { room in
             if !q.isEmpty { return room.displayName.lowercased().contains(q) || room.lastPreview.lowercased().contains(q) }
-            return room.archived == showArchived
+            if showRequests { return room.isRequest }
+            if unreadOnly && !showArchived && !room.isUnread && room.roomId != selectedRoomID { return false }
+            return room.archived == showArchived && !room.isRequest
         }
     }
 
@@ -249,6 +265,13 @@ final class AppModel {
         guard let resp = try? await Engine.shared.request("GET", "/api/rooms", as: RoomsResponse.self) else { return }
         rooms = resp.rooms.sorted { $0.lastTs > $1.lastTs }
         updateBadge()
+        if !restoredLastRoom && !rooms.isEmpty {
+            restoredLastRoom = true
+            if selectedRoomID == nil, let last = UserDefaults.standard.string(forKey: PrefKey.lastRoom),
+               rooms.contains(where: { $0.roomId == last }) {
+                selectedRoomID = last
+            }
+        }
     }
 
     func scheduleRoomsReload(delay: Duration = .milliseconds(250)) {
@@ -261,7 +284,7 @@ final class AppModel {
     }
 
     func updateBadge() {
-        let n = rooms.filter { $0.isUnread && !$0.isMuted && !$0.archived }.count
+        let n = rooms.filter { $0.isUnread && !$0.isMuted && !$0.archived && !$0.isRequest }.count
         NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
     }
 

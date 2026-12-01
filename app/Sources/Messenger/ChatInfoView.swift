@@ -1,8 +1,8 @@
 import SwiftUI
 import AppKit
 
-/// Right-hand "chat info" panel laid out like Messenger's: collapsible sections with rows,
-/// some of which open a sub-page (themes, nicknames, media, files).
+/// Right-hand "chat info" panel laid out like Messenger's on the phone: the header with round
+/// shortcuts, then grouped cards (members, media, actions, privacy); some rows open a sub-page.
 struct ChatInfoView: View {
     let room: Room
     let conv: ConversationModel
@@ -13,24 +13,31 @@ struct ChatInfoView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var scheme
     @State private var page: Page = .main
-    @State private var open: Set<String> = ["custom", "search", "media", "privacy", "members"]
     @State private var showEmojiPicker = false
     @State private var renaming = false
     @State private var newName = ""
+    @State private var addingMembers = false
 
-    enum Page: Equatable { case main, themes, nicknames, media, files }
+    enum Page: Equatable { case main, customize, themes, nicknames, members, media }
 
-    private var isGroup: Bool { !room.isDm && room.memberCount > 2 }
+    private var isGroup: Bool { !(conv.settings?.isDm ?? room.isDm) }
     private var theme: ChatTheme { conv.theme(scheme) }
+    private var settings: RoomSettings? { conv.settings }
+    private var iAmAdmin: Bool { settings?.isAdmin == true }
+    /// Admin actions show when we're an admin, or when we don't know who the admins are yet
+    /// (Messenger tells us only when the group changes); Messenger refuses them if we aren't.
+    private var canManage: Bool { iAmAdmin || settings?.adminsKnown != true }
+    private var left: Bool { settings?.left == true }
 
     var body: some View {
         VStack(spacing: 0) {
             switch page {
             case .main: main
-            case .themes: subpage("Motywy") { ThemePickerPage(conv: conv) }
+            case .customize: subpage("Dostosuj") { customize }
+            case .themes: subpage("Motyw", back: .customize) { ThemePickerPage(conv: conv) }
             case .nicknames: subpage("Nicki") { NicknamesPage(conv: conv) }
-            case .media: subpage("Multimedia") { MediaPage(conv: conv, kind: "media", onOpenImage: onOpenImage, onJump: onJump) }
-            case .files: subpage("Pliki") { MediaPage(conv: conv, kind: "files", onOpenImage: onOpenImage, onJump: onJump) }
+            case .members: subpage("Członkowie") { members }
+            case .media: subpage("Multimedia, linki i pliki") { MediaAndFilesPage(conv: conv, onOpenImage: onOpenImage, onJump: onJump) }
             }
             if let err = conv.settingsError {
                 HStack(alignment: .top, spacing: 6) {
@@ -45,8 +52,9 @@ struct ChatInfoView: View {
         }
         .frame(minWidth: 260, idealWidth: 300)
         .onChange(of: page) { old, _ in
-            if old == .media || old == .files { app.scheduleMemoryRelief() }
+            if old == .media { app.scheduleMemoryRelief() }
         }
+        .onChange(of: room.roomId) { page = .main }
         .onDisappear { app.scheduleMemoryRelief() }
         .task {
             if app.themes.isEmpty { await app.loadThemes() }
@@ -57,125 +65,319 @@ struct ChatInfoView: View {
             Button("Zapisz") { conv.rename(newName) }
             Button("Anuluj", role: .cancel) {}
         }
+        .sheet(isPresented: $addingMembers) { AddMembersSheet(conv: conv) }
     }
 
     // MARK: - main page
 
     private var main: some View {
         ScrollView {
-            VStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 18) {
                 header
-                section("info", "Informacje o czacie") {
-                    if isGroup {
-                        row(icon: "pencil", "Zmień nazwę czatu") { newName = room.name; renaming = true }
+                if settings?.messageRequest == true || room.isRequest { requestCard }
+                if left {
+                    Text("Nie jesteś już członkiem tej grupy.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+                if isGroup && !conv.members.isEmpty { membersCard }
+                card("Multimedia, linki i pliki") {
+                    MediaStrip(conv: conv, onOpenImage: onOpenImage, onJump: onJump)
+                    row(icon: "photo.on.rectangle", "Zobacz multimedia, linki i pliki") { page = .media }
+                }
+                card("Działania") {
+                    muteRow
+                    if !isGroup {
+                        row(icon: "person.2.fill", "Utwórz czat grupowy z: \(room.displayName)") { createGroup() }
                     }
-                    if let url = conv.settings?.profileUrl.flatMap(URL.init(string:)) {
-                        row(icon: "person.crop.circle", "Wyświetl profil") { NSWorkspace.shared.open(url) }
-                    }
-                    if let url = conv.settings?.threadUrl.flatMap(URL.init(string:)) {
+                    row(icon: "envelope.badge.fill", "Oznacz jako nieprzeczytane") { app.markUnread(room.roomId) }
+                    if let url = settings?.threadUrl.flatMap(URL.init(string:)) {
                         row(icon: "safari", "Otwórz w przeglądarce") { NSWorkspace.shared.open(url) }
                     }
                 }
-                section("custom", "Dostosuj czat") {
-                    row(leading: AnyView(ThemeIcon(theme: theme, iconURL: conv.settings?.theme?.iconUrl, size: 26)), "Zmień motyw") { page = .themes }
-                    row(leading: AnyView(Text(conv.quickEmoji).font(.system(size: 21)).frame(width: 26, height: 26)), "Zmień ikonę emoji") {
-                        showEmojiPicker = true
-                    }
-                    .popover(isPresented: $showEmojiPicker, arrowEdge: .leading) {
-                        EmojiPickerView(mode: .insert) { e in
-                            conv.setQuickEmoji(e)
-                            showEmojiPicker = false
-                        }
-                    }
-                    row(leading: AnyView(Text("Aa").font(.system(size: 17, weight: .bold)).frame(width: 26, height: 26)), "Edytuj nicki") { page = .nicknames }
-                }
-                if isGroup && !conv.members.isEmpty {
-                    section("members", "Członkowie czatu") {
-                        ForEach(conv.members.sorted { $0.name < $1.name }) { m in
-                            HStack(spacing: 10) {
-                                Avatar(path: m.avatar, name: m.name, size: 30)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(m.userId == "@me:local" ? "Ty" : conv.displayName(m.userId, fallback: m.name)).font(.system(size: 14))
-                                    if conv.nickname(m.userId) != nil {
-                                        Text(m.name).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                        }
-                    }
-                }
-                section("search", "Szukaj") {
-                    row(icon: "magnifyingglass", "Szukaj w rozmowie") { onSearch() }
-                }
-                section("media", "Multimedia i pliki") {
-                    row(icon: "photo.fill", "Multimedia") { page = .media }
-                    row(icon: "doc.text.fill", "Pliki") { page = .files }
-                }
-                section("privacy", "Prywatność i pomoc") {
-                    if room.isMuted {
-                        row(icon: "bell.fill", "Wyłącz wyciszenie") { app.setMuted(room.roomId, false) }
-                    } else {
-                        Menu {
-                            Button("Na 15 minut") { app.setMuted(room.roomId, true, minutes: 15) }
-                            Button("Na 1 godzinę") { app.setMuted(room.roomId, true, minutes: 60) }
-                            Button("Na 8 godzin") { app.setMuted(room.roomId, true, minutes: 480) }
-                            Button("Na 24 godziny") { app.setMuted(room.roomId, true, minutes: 1440) }
-                            Divider()
-                            Button("Do odwołania") { app.setMuted(room.roomId, true) }
-                        } label: {
-                            rowLabel(leading: AnyView(icon("bell.slash.fill")), "Wycisz powiadomienia")
-                        }
-                        .menuStyle(.button)
-                        .buttonStyle(RowButtonStyle())
-                        .menuIndicator(.hidden)
-                    }
-                    row(icon: "envelope.badge.fill", "Oznacz jako nieprzeczytane") { app.markUnread(room.roomId) }
-                    if conv.settings?.encrypted == true {
-                        HStack(alignment: .top, spacing: 12) {
-                            icon("lock.fill")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Szyfrowanie end-to-end").font(.system(size: 14))
-                                Text("Wiadomości i połączenia są zabezpieczone szyfrowaniem end-to-end.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                    }
-                    if let url = (conv.settings?.profileUrl ?? conv.settings?.threadUrl).flatMap(URL.init(string:)) {
-                        row(icon: "hand.raised.fill", "Zablokuj lub zgłoś…") { NSWorkspace.shared.open(url) }
-                            .help("Otwiera Facebooka w przeglądarce")
-                    }
-                }
-                Spacer(minLength: 20)
+                card("Prywatność i wsparcie") { privacyRows }
+                Spacer(minLength: 12)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 12)
         }
     }
 
     private var header: some View {
         VStack(spacing: 8) {
-            Avatar(path: room.avatar, name: room.displayName, size: 76)
+            Avatar(path: room.avatar, name: room.displayName, size: 84)
             Text(room.displayName).font(.title3.bold()).multilineTextAlignment(.center)
-            if conv.settings?.encrypted == true {
-                Label("Szyfrowanie end-to-end", systemImage: "lock.fill")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if isGroup {
-                Text("\(room.memberCount) osób").font(.caption).foregroundStyle(.secondary)
+            if isGroup && settings?.canRename == true && !left {
+                Menu {
+                    Button("Zmień nazwę") { newName = room.name; renaming = true }
+                    if settings?.canChangePhoto == true {
+                        Button("Zmień zdjęcie…") { conv.chooseGroupPhoto() }
+                    }
+                } label: {
+                    Text("Zmień nazwę lub obraz").font(.system(size: 12.5, weight: .medium))
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .foregroundStyle(theme.accent)
+                .fixedSize()
             }
-            HStack(spacing: 22) {
-                if let url = conv.settings?.profileUrl.flatMap(URL.init(string:)) {
+            if settings?.encrypted == true {
+                Label("Pełne szyfrowanie end-to-end", systemImage: "lock.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(alignment: .top, spacing: 14) {
+                if isGroup {
+                    if !left { circleButton("person.badge.plus", "Dodaj") { addingMembers = true } }
+                } else if let url = settings?.profileUrl.flatMap(URL.init(string:)) {
                     circleButton("person.fill", "Profil") { NSWorkspace.shared.open(url) }
                 }
                 circleButton(room.isMuted ? "bell.slash.fill" : "bell.fill", room.isMuted ? "Wyciszony" : "Wycisz") {
                     app.setMuted(room.roomId, !room.isMuted)
                 }
-                circleButton("envelope.badge", "Nieprzeczytane") { app.markUnread(room.roomId) }
+                circleButton("magnifyingglass", "Szukaj") { onSearch() }
+                circleButton("paintpalette.fill", "Dostosuj") { page = .customize }
             }
-            .padding(.top, 4)
+            .padding(.top, 6)
         }
-        .padding(.top, 18).padding(.bottom, 10)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 20)
+    }
+
+    private var requestCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(isGroup ? "Zaproszono cię do tej rozmowy." : "\(room.displayName) chce do ciebie napisać.")
+                .font(.system(size: 13.5, weight: .medium))
+            Text("Dopóki nie zaakceptujesz prośby, nadawca nie zobaczy, że przeczytano wiadomości.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Usuń", role: .destructive) { app.deleteChat(room) }
+                Spacer()
+                Button("Akceptuj") { app.acceptRequest(room.roomId) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    private var sortedMembers: [Member] {
+        conv.members.sorted { a, b in
+            if a.isMe != b.isMe { return !a.isMe }
+            if a.isAdmin != b.isAdmin { return a.isAdmin }
+            return conv.displayName(a.userId, fallback: a.name) < conv.displayName(b.userId, fallback: b.name)
+        }
+    }
+
+    private var membersCard: some View {
+        card("\(conv.members.count) członków", trailing: AnyView(
+            Button("Zobacz wszystko") { page = .members }
+                .buttonStyle(.plain).font(.system(size: 12.5, weight: .medium)).foregroundStyle(theme.accent)
+        )) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 10) {
+                    if !left {
+                        Button { addingMembers = true } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: "plus").font(.system(size: 17, weight: .semibold))
+                                    .frame(width: 44, height: 44)
+                                    .background(Circle().fill(Color.secondary.opacity(0.16)))
+                                Text("Dodaj").font(.caption2).lineLimit(1)
+                            }
+                            .frame(width: 52)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    ForEach(sortedMembers.prefix(12)) { m in
+                        VStack(spacing: 5) {
+                            Avatar(path: m.avatar, name: m.name, size: 44)
+                            Text(m.isMe ? "Ty" : firstName(conv.displayName(m.userId, fallback: m.name)))
+                                .font(.caption2).lineLimit(1)
+                        }
+                        .frame(width: 52)
+                        .contentShape(Rectangle())
+                        .onTapGesture { page = .members }
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+            }
+        }
+    }
+
+    private func firstName(_ s: String) -> String { s.split(separator: " ").first.map(String.init) ?? s }
+
+    @ViewBuilder private var muteRow: some View {
+        if room.isMuted {
+            row(icon: "bell.fill", "Wyłącz wyciszenie") { app.setMuted(room.roomId, false) }
+        } else {
+            Menu {
+                Button("Na 15 minut") { app.setMuted(room.roomId, true, minutes: 15) }
+                Button("Na 1 godzinę") { app.setMuted(room.roomId, true, minutes: 60) }
+                Button("Na 8 godzin") { app.setMuted(room.roomId, true, minutes: 480) }
+                Button("Na 24 godziny") { app.setMuted(room.roomId, true, minutes: 1440) }
+                Divider()
+                Button("Do odwołania") { app.setMuted(room.roomId, true) }
+            } label: {
+                rowLabel(leading: AnyView(icon("bell.slash.fill")), "Wycisz powiadomienia")
+            }
+            .menuStyle(.button)
+            .buttonStyle(RowButtonStyle())
+            .menuIndicator(.hidden)
+        }
+    }
+
+    @ViewBuilder private var privacyRows: some View {
+        HStack(spacing: 12) {
+            icon("timer")
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Znikające wiadomości").font(.system(size: 14))
+                Text(disappearText).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .help("Czas znikania wiadomości ustawisz w Messengerze na telefonie.")
+        if settings?.encrypted == true {
+            HStack(alignment: .top, spacing: 12) {
+                icon("lock.fill")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Pełne szyfrowanie end-to-end").font(.system(size: 14))
+                    Text("Wiadomości i połączenia są zabezpieczone szyfrowaniem end-to-end.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+        }
+        if isGroup {
+            let others = sortedMembers.filter { !$0.isMe }
+            if !others.isEmpty {
+                Menu {
+                    ForEach(others) { m in
+                        let name = conv.displayName(m.userId, fallback: m.name)
+                        Button(name) { app.setBlocked(room: room, userID: m.userId, name: name, true) }
+                    }
+                } label: {
+                    rowLabel(leading: AnyView(icon("hand.raised.fill")), "Zablokuj członka grupy")
+                }
+                .menuStyle(.button)
+                .buttonStyle(RowButtonStyle())
+                .menuIndicator(.hidden)
+            }
+        } else if settings?.blocked == true {
+            row(icon: "hand.raised.slash.fill", "Odblokuj") {
+                app.setBlocked(room: room, userID: nil, name: room.displayName, false)
+            }
+        } else {
+            row(icon: "hand.raised.fill", "Zablokuj") {
+                app.setBlocked(room: room, userID: nil, name: room.displayName, true)
+            }
+        }
+        if let url = (settings?.profileUrl ?? settings?.threadUrl).flatMap(URL.init(string:)) {
+            row(icon: "exclamationmark.bubble.fill", "Zgłoś") { NSWorkspace.shared.open(url) }
+                .help("Zgłoszenia przyjmuje Facebook – otworzy się w przeglądarce")
+        }
+        if isGroup && !left {
+            destructiveRow(icon: "rectangle.portrait.and.arrow.right", "Opuść czat") { app.leaveChat(room) }
+        }
+        destructiveRow(icon: "trash.fill", "Usuń czat") { app.deleteChat(room) }
+    }
+
+    private var disappearText: String {
+        let s = settings?.disappearSeconds ?? 0
+        guard s > 0 else { return "Wył." }
+        if s < 3600 { return "\(s / 60) min" }
+        if s < 86400 { return "\(s / 3600) godz." }
+        let d = s / 86400
+        return d == 1 ? "1 dzień" : "\(d) dni"
+    }
+
+    private func createGroup() {
+        if let uid = settings?.dmUserId ?? room.dmUserId {
+            app.composePreset = [Person(id: uid, mxid: uid, name: room.displayName, avatar: room.avatar, roomId: room.roomId)]
+        }
+        app.composingNew = true
+    }
+
+    // MARK: - sub-pages
+
+    @ViewBuilder private var customize: some View {
+        ScrollView {
+            VStack(spacing: 2) {
+                row(leading: AnyView(ThemeIcon(theme: theme, iconURL: settings?.theme?.iconUrl, size: 26)), "Motyw") { page = .themes }
+                row(leading: AnyView(Text(conv.quickEmoji).font(.system(size: 21)).frame(width: 26, height: 26)), "Szybka reakcja") {
+                    showEmojiPicker = true
+                }
+                .popover(isPresented: $showEmojiPicker, arrowEdge: .leading) {
+                    EmojiPickerView(mode: .insert) { e in
+                        conv.setQuickEmoji(e)
+                        showEmojiPicker = false
+                    }
+                }
+                row(leading: AnyView(Text("Aa").font(.system(size: 17, weight: .bold)).frame(width: 26, height: 26)), "Nicki") { page = .nicknames }
+                if isGroup && settings?.canRename == true && !left {
+                    row(icon: "pencil", "Zmień nazwę czatu") { newName = room.name; renaming = true }
+                    if settings?.canChangePhoto == true {
+                        row(icon: "photo", "Zmień zdjęcie grupy") { conv.chooseGroupPhoto() }
+                    }
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private var members: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                if !left {
+                    row(icon: "person.badge.plus", "Dodaj osoby") { addingMembers = true }
+                }
+                ForEach(sortedMembers) { m in memberRow(m) }
+                if !canManage && !left {
+                    Text("Tylko administratorzy mogą usuwać osoby i zmieniać ich uprawnienia.")
+                        .font(.caption).foregroundStyle(.secondary).padding(10)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private func memberRow(_ m: Member) -> some View {
+        let name = conv.displayName(m.userId, fallback: m.name)
+        return HStack(spacing: 10) {
+            Avatar(path: m.avatar, name: m.name, size: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(m.isMe ? "Ty" : name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                let sub = [conv.nickname(m.userId) != nil && !m.isMe ? m.name : nil, m.isAdmin ? "Administrator" : nil].compactMap { $0 }
+                if !sub.isEmpty {
+                    Text(sub.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Menu {
+                if m.isMe {
+                    if !left { Button("Opuść czat", role: .destructive) { app.leaveChat(room) } }
+                } else {
+                    if canManage && !left {
+                        if m.isAdmin {
+                            Button("Usuń uprawnienia administratora") { conv.setAdmin(m, false) }
+                        } else {
+                            Button("Mianuj administratorem") { conv.setAdmin(m, true) }
+                        }
+                        Button("Usuń z grupy", role: .destructive) { conv.removeMember(m, name: name) }
+                        Divider()
+                    }
+                    Button("Zablokuj") { app.setBlocked(room: room, userID: m.userId, name: name, true) }
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold))
+                    .frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
     }
 
     // MARK: - building blocks
@@ -189,7 +391,7 @@ struct ChatInfoView: View {
     private func rowLabel(leading: AnyView, _ title: String) -> some View {
         HStack(spacing: 12) {
             leading
-            Text(title).font(.system(size: 14))
+            Text(title).font(.system(size: 14)).lineLimit(2)
             Spacer()
         }
         .contentShape(Rectangle())
@@ -204,46 +406,43 @@ struct ChatInfoView: View {
             .buttonStyle(RowButtonStyle())
     }
 
-    private func section<Content: View>(_ key: String, _ title: String, @ViewBuilder content: () -> Content) -> some View {
-        let expanded = open.contains(key)
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    if expanded { open.remove(key) } else { open.insert(key) }
-                }
-            } label: {
-                HStack {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .rotationEffect(.degrees(expanded ? 180 : 0))
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
+    private func destructiveRow(icon name: String, _ title: String, action: @escaping () -> Void) -> some View {
+        row(icon: name, title, action: action).foregroundStyle(.red)
+    }
+
+    /// A titled group of rows on a soft rounded background, like the phone app's.
+    private func card<Content: View>(_ title: String, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if let trailing { trailing }
             }
-            .buttonStyle(RowButtonStyle())
-            if expanded { content() }
+            .padding(.horizontal, 6)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
         }
     }
 
     private func circleButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 15))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(Circle().fill(Color.secondary.opacity(0.16)))
-                Text(title).font(.caption2)
+                Text(title).font(.caption2).lineLimit(1)
             }
+            .frame(width: 54)
         }
         .buttonStyle(.plain)
     }
 
-    private func subpage<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func subpage<Content: View>(_ title: String, back: Page = .main, @ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { page = .main } label: {
+                Button { page = back } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 14, weight: .semibold))
                         .frame(width: 30, height: 30)
@@ -251,12 +450,70 @@ struct ChatInfoView: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.cancelAction)
-                Text(title).font(.system(size: 16, weight: .semibold))
+                Text(title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 Spacer()
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             Divider()
             content()
+        }
+    }
+}
+
+/// The newest few photos and videos of the chat, as a row of thumbnails.
+struct MediaStrip: View {
+    let conv: ConversationModel
+    var onOpenImage: (String) -> Void
+    var onJump: (String) -> Void
+    @State private var items: [Message] = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !items.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(items.prefix(4)) { m in
+                        let isVideo = m.kind == "video"
+                        Color.secondary.opacity(0.1)
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay { RemoteImage(path: isVideo ? (m.media?.thumb ?? m.media?.url) : m.media?.url, maxPoint: 100) }
+                            .overlay {
+                                if isVideo { Image(systemName: "play.circle.fill").font(.system(size: 18)).foregroundStyle(.white).shadow(radius: 3) }
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if isVideo { onJump(m.eventId) } else if let u = m.media?.url { onOpenImage(u) }
+                            }
+                    }
+                    ForEach(0..<max(0, 4 - items.count), id: \.self) { _ in Color.clear.aspectRatio(1, contentMode: .fit) }
+                }
+                .padding(6)
+            }
+        }
+        .task(id: conv.roomID) {
+            let r = try? await Engine.shared.request("GET", conv.path + "/media", query: ["kind": "media"], as: MessagesListResponse.self)
+            items = Array((r?.messages ?? []).filter { $0.media != nil }.prefix(4))
+        }
+    }
+}
+
+/// Photos and videos, or files, with a switch between them.
+struct MediaAndFilesPage: View {
+    let conv: ConversationModel
+    var onOpenImage: (String) -> Void
+    var onJump: (String) -> Void
+    @State private var kind = "media"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $kind) {
+                Text("Multimedia").tag("media")
+                Text("Pliki").tag("files")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(10)
+            MediaPage(conv: conv, kind: kind, onOpenImage: onOpenImage, onJump: onJump).id(kind)
         }
     }
 }

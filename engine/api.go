@@ -59,6 +59,11 @@ func (e *Engine) router() http.Handler {
 	h("POST /api/rooms/{room}/mute", e.handleMute)
 	h("POST /api/rooms/{room}/backfill", e.handleBackfill)
 	h("POST /api/rooms/{room}/refetch", e.handleRefetch)
+	h("POST /api/rooms/{room}/forward", e.handleForward)
+	h("GET /api/stickers", e.handleRecentStickers)
+	h("GET /api/people", e.handleSearchPeople)
+	h("POST /api/chats/dm", e.handleStartDM)
+	h("POST /api/chats/group", e.handleCreateGroup)
 	h("GET /api/search", e.handleSearch)
 	h("GET /api/rooms/{room}/settings", e.handleRoomSettings)
 	h("POST /api/rooms/{room}/theme", e.handleSetTheme)
@@ -66,6 +71,15 @@ func (e *Engine) router() http.Handler {
 	h("POST /api/rooms/{room}/nickname", e.handleSetNickname)
 	h("POST /api/rooms/{room}/rename", e.handleRename)
 	h("GET /api/rooms/{room}/media", e.handleRoomMedia)
+	h("POST /api/rooms/{room}/members/add", e.handleAddMembers)
+	h("POST /api/rooms/{room}/members/remove", e.handleRemoveMember)
+	h("POST /api/rooms/{room}/leave", e.handleLeave)
+	h("POST /api/rooms/{room}/admin", e.handleSetAdmin)
+	h("POST /api/rooms/{room}/photo", e.handleSetGroupPhoto)
+	h("POST /api/rooms/{room}/delete", e.handleDeleteChat)
+	h("POST /api/rooms/{room}/block", e.handleBlock)
+	h("POST /api/rooms/{room}/accept", e.handleAcceptRequest)
+	h("POST /api/rooms/{room}/delete_for_me", e.handleDeleteForMe)
 	h("GET /api/themes", e.handleThemes)
 	h("GET /api/ws", e.handleWS)
 	h("GET /media/{media}", e.handleMedia)
@@ -294,14 +308,27 @@ func (e *Engine) handleMembers(w http.ResponseWriter, r *http.Request) {
 		Name     string    `json:"name"`
 		Avatar   string    `json:"avatar"`
 		Nickname string    `json:"nickname,omitempty"`
+		Admin    bool      `json:"admin,omitempty"`
 	}
 	nicks := e.store.RoomNicknames(r.Context(), roomParam(r))
+	admins := e.admins(r.Context(), roomParam(r))
 	out := []mem{}
 	for uid, m := range members {
 		if uid == botMXID || m.Membership != event.MembershipJoin {
 			continue
 		}
-		out = append(out, mem{uid, m.Displayname, mediaURL(string(m.AvatarURL)), nicks[uid]})
+		name, avatar := m.Displayname, string(m.AvatarURL)
+		if uid == meMXID && avatar == "" {
+			// my own member entry carries no profile; use my Facebook one
+			if my := e.myContactID(r.Context()); my != "" {
+				n, a := e.store.GetProfile(r.Context(), id.UserID(ghostMXIDString(my)))
+				avatar = a
+				if name == "" {
+					name = n
+				}
+			}
+		}
+		out = append(out, mem{uid, name, mediaURL(avatar), nicks[uid], admins[uid]})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"members": out})
 }
@@ -366,14 +393,16 @@ func (e *Engine) queueOwnEvent(ctx context.Context, roomID id.RoomID, evtType ev
 
 func (e *Engine) handleSend(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Text    string     `json:"text"`
-		ReplyTo id.EventID `json:"reply_to"`
+		Text     string       `json:"text"`
+		ReplyTo  id.EventID   `json:"reply_to"`
+		Mentions []mentionReq `json:"mentions"`
 	}
 	if err := readJSON(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("empty message"))
 		return
 	}
 	msg := &event.MessageEventContent{MsgType: event.MsgText, Body: req.Text}
+	withMentions(msg, req.Mentions)
 	if req.ReplyTo != "" {
 		msg.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: req.ReplyTo}}
 	}
@@ -411,6 +440,11 @@ func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mimeType = strings.SplitN(mimeType, ";", 2)[0]
+	voice := r.FormValue("voice") == "1"
+	if voice {
+		// recorded by the app as AAC in an .m4a, which Messenger takes as a voice clip as is
+		mimeType = "audio/mp4"
+	}
 	uri, err := e.lm.saveMedia(r.Context(), data, name, mimeType)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -433,13 +467,25 @@ func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
 	default:
 		msg.MsgType = event.MsgFile
 	}
+	var raw map[string]any
+	if voice {
+		msg.MsgType = event.MsgAudio
+		durationMS, _ := strconv.Atoi(r.FormValue("duration_ms"))
+		var waveform []int
+		_ = json.Unmarshal([]byte(r.FormValue("waveform")), &waveform)
+		msg.Info.Duration = durationMS
+		msg.MSC1767Audio = &event.MSC1767Audio{Duration: durationMS, Waveform: waveform}
+		msg.MSC3245Voice = &event.MSC3245Voice{}
+		// the encrypted-chat path looks for the voice flag in the raw content
+		raw = map[string]any{"org.matrix.msc3245.voice": map[string]any{}}
+	}
 	if caption := strings.TrimSpace(r.FormValue("caption")); caption != "" {
 		msg.Body = caption
 	}
 	if replyTo := r.FormValue("reply_to"); replyTo != "" {
 		msg.RelatesTo = &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: id.EventID(replyTo)}}
 	}
-	evtID, err := e.queueOwnEvent(r.Context(), roomParam(r), event.EventMessage, &event.Content{Parsed: msg}, "")
+	evtID, err := e.queueOwnEvent(r.Context(), roomParam(r), event.EventMessage, &event.Content{Parsed: msg, Raw: raw}, "")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

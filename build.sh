@@ -11,6 +11,8 @@ APP="$OUT/Messenger.app"
 if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app ]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
+# version from the latest tag (CI passes it explicitly), so local builds compare right against updates
+VERSION=${VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed "s/^v//")}
 VERSION=${VERSION:-1.0}
 
 echo "→ engine"
@@ -57,6 +59,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSCameraUsageDescription</key><string>Kamera jest potrzebna do robienia zdjęć wysyłanych w wiadomościach.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Mikrofon jest potrzebny do nagrywania wiadomości głosowych.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>CFBundleDevelopmentRegion</key><string>pl</string>
 </dict>

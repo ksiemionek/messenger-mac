@@ -22,6 +22,25 @@ index a84d135..8c99552 100644
  	for _, cutover := range tbl.LSCreateOpenToE2EEThreadLink {
  		if err := m.storeThreadCutover(ctx, cutover); err != nil {
  			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to persist thread cutover mapping")
+diff --git a/pkg/msgconv/from-meta.go b/pkg/msgconv/from-meta.go
+index a8e3e83..4017bed 100644
+--- a/pkg/msgconv/from-meta.go
++++ b/pkg/msgconv/from-meta.go
+@@ -226,12 +226,8 @@ func (mc *MessageConverter) ToMatrix(
+ 			Type:    event.EventMessage,
+ 			Content: content,
+ 			Extra:   extra,
+-			// These duplicate information about people joining and leaving a room,
+-			// which would generally be rendered already by a Matrix client. There may
+-			// be other "admin" messages that are important, but there is no structured
+-			// data from Meta about what kind of message it is, so we can't really tell.
+-			// Drop them all for now.
+-			DontBridge: msg.IsAdminMessage,
++			// Admin messages ("X removed Y from the group", "X changed the photo") are
++			// kept as notices: the native app shows them in the timeline like Messenger.
+ 		})
+ 	}
+ 	if len(cm.Parts) == 0 {
 diff --git a/pkg/msgconv/from-whatsapp.go b/pkg/msgconv/from-whatsapp.go
 index f7f1c47..16f82d2 100644
 --- a/pkg/msgconv/from-whatsapp.go

@@ -43,7 +43,14 @@ struct MessengerApp: App {
         }
         .windowToolbarStyle(.unified)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Sprawdź aktualizacje…") { checkForUpdates() }
+            }
+            CommandGroup(replacing: .newItem) {
+                Button("Nowa wiadomość") { app.composingNew = true }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(app.phase != .ready)
+            }
             CommandGroup(replacing: .sidebar) {}
             CommandGroup(before: .appTermination) {
                 Button("Wyloguj…") { confirmLogout() }
@@ -53,6 +60,8 @@ struct MessengerApp: App {
             CommandMenu("Czaty") {
                 Toggle("Pokaż archiwum", isOn: $app.showArchived)
                     .keyboardShortcut("a", modifiers: [.command, .shift])
+                Toggle("Pokaż prośby o wiadomość", isOn: $app.showRequests)
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
                 Divider()
                 Button("Następny czat") { move(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Button("Poprzedni czat") { move(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
@@ -73,6 +82,26 @@ struct MessengerApp: App {
         alert.addButton(withTitle: "Anuluj")
         alert.buttons.first?.hasDestructiveAction = true
         if alert.runModal() == .alertFirstButtonReturn { Task { await app.logout() } }
+    }
+
+    /// Asked from the menu: says so even when there's nothing new.
+    @MainActor private func checkForUpdates() {
+        Task {
+            let updater = Updater.shared
+            let newer = await updater.check()
+            let alert = NSAlert()
+            if newer, let r = updater.available {
+                alert.messageText = "Dostępna jest wersja \(r.version)"
+                alert.informativeText = "Masz wersję \(updater.current). Aplikacja pobierze nową wersję, podmieni się i uruchomi ponownie."
+                alert.addButton(withTitle: "Zainstaluj")
+                alert.addButton(withTitle: "Później")
+                if alert.runModal() == .alertFirstButtonReturn { updater.install() }
+            } else {
+                alert.messageText = "Masz najnowszą wersję"
+                alert.informativeText = "Messenger \(updater.current) to najnowsze wydanie."
+                alert.runModal()
+            }
+        }
     }
 
     @MainActor private func move(_ d: Int) {
@@ -159,6 +188,8 @@ struct MainView: View {
         .onChange(of: columns) { _, new in
             if new != .all { columns = .all }
         }
+        .sheet(item: Bindable(app).forwarding) { msg in ForwardSheet(message: msg) }
+        .sheet(isPresented: Bindable(app).composingNew, onDismiss: { app.composePreset = [] }) { NewChatSheet() }
         .navigationTitle("")
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -184,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.app = app
             Notifier.shared.app = app
             app.startIfNeeded()
+            Updater.shared.startAutomaticChecks()
         }
         // closing the window keeps the app running in the background; free what only the window needed
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in

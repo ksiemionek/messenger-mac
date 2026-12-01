@@ -10,6 +10,9 @@ enum PrefKey {
     static let appearance = "appearance"
     static let textScale = "textScale"
     static let emoticons = "emoticons"
+    static let giphyKey = "giphyKey"
+    static let autoUpdateCheck = "autoUpdateCheck"
+    static let lastRoom = "lastRoom"
     static func theme(_ room: String) -> String { "theme." + room }
     static func quickEmoji(_ room: String) -> String { "quick." + room }
 }
@@ -25,6 +28,7 @@ enum Prefs {
             PrefKey.appearance: "system",
             PrefKey.textScale: 1.0,
             PrefKey.emoticons: true,
+            PrefKey.autoUpdateCheck: true,
             PrefKey.quickReactions: defaultQuickReactions.joined(separator: "|"),
         ])
     }
@@ -87,13 +91,11 @@ struct ChatTheme: Identifiable, Hashable {
 
     /// Text and arrow of a quote: the theme colour, lightened on dark bubbles (light blue, lavender…),
     /// or the bubble's own text colour when that wouldn't be readable.
-    func quoteText(_ scheme: ColorScheme) -> Color {
-        let base = incomingSolid(scheme)
-        let dark = (ChatTheme.luminance(base) ?? 0) < 0.3
-        let tinted = dark ? accent.mix(with: .white, by: 0.45) : accent.mix(with: .black, by: 0.12)
-        if let ratio = ChatTheme.contrast(tinted, base), ratio >= 3 { return tinted }
-        return incomingTextColor.opacity(0.75)
-    }
+    /// The composer icons' colour: the theme's own tint, else the end of the bubble gradient.
+    var iconTint: Color { composerTint ?? colors.last ?? .mxBlue }
+
+    /// Quoted text in replies, in the same colour as the composer icons.
+    func quoteText(_ scheme: ColorScheme) -> Color { iconTint }
 
     /// Theme's input colour, unless it's the flat grey Facebook sends for some custom themes.
     private var usableComposerInput: Color? {
@@ -216,9 +218,9 @@ struct SettingsView: View {
         TabView {
             GeneralSettings().tabItem { Label("Ogólne", systemImage: "gearshape") }
             NotificationSettings().tabItem { Label("Powiadomienia", systemImage: "bell") }
-            ReactionSettings().tabItem { Label("Reakcje", systemImage: "face.smiling") }
+            ReactionSettings().tabItem { Label("Reakcje i GIF-y", systemImage: "face.smiling") }
         }
-        .frame(width: 480, height: 340)
+        .frame(width: 480, height: 420)
     }
 }
 
@@ -226,10 +228,12 @@ private struct GeneralSettings: View {
     @AppStorage(PrefKey.appearance) private var appearance = "system"
     @AppStorage(PrefKey.textScale) private var textScale = 1.0
     @AppStorage(PrefKey.emoticons) private var emoticons = true
+    @AppStorage(PrefKey.autoUpdateCheck) private var autoUpdate = true
     @Environment(AppModel.self) private var app
 
     var body: some View {
         Form {
+            Toggle("Sprawdzaj aktualizacje automatycznie", isOn: $autoUpdate)
             Picker("Wygląd", selection: $appearance) {
                 Text("Systemowy").tag("system")
                 Text("Jasny").tag("light")
@@ -271,12 +275,18 @@ private struct NotificationSettings: View {
 }
 
 private struct ReactionSettings: View {
+    @AppStorage(PrefKey.giphyKey) private var giphyKey = ""
     var body: some View {
         Form {
             Section("Szybkie reakcje") {
                 Text("Te emoji pojawiają się na górze panelu reakcji. Kliknij miejsce, a potem wybierz nowe emoji.")
                     .font(.caption).foregroundStyle(.secondary)
                 QuickReactionsEditor()
+            }
+            Section("GIF-y i naklejki") {
+                TextField("Klucz API GIPHY", text: $giphyKey, prompt: Text("wklej klucz"))
+                Text("Z kluczem w zakładkach GIF i Naklejki pojawia się wyszukiwarka GIPHY. Darmowy klucz dostaniesz na developers.giphy.com (Create an App → API). Bez klucza widać GIF-y i naklejki z twoich czatów.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

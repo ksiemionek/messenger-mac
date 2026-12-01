@@ -32,3 +32,22 @@ enum OverlayScrollers {
         method_setImplementation(method, imp_implementationWithBlock(overlay))
     }
 }
+
+/// A bare icon button: no background, dimmed while hovered or pressed.
+struct PlainIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HoverDim(pressed: configuration.isPressed) { configuration.label }
+    }
+
+    private struct HoverDim<Label: View>: View {
+        let pressed: Bool
+        @ViewBuilder let label: () -> Label
+        @State private var hovered = false
+        var body: some View {
+            label()
+                .opacity(pressed ? 0.5 : hovered ? 0.75 : 1)
+                .onHover { hovered = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovered)
+        }
+    }
+}

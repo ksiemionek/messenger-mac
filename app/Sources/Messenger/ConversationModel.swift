@@ -245,6 +245,41 @@ final class ConversationModel {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty
     }
 
+    // MARK: - @ mentions
+
+    /// people picked from the @ suggestions since the draft was last sent
+    var mentioned: [Member] = []
+    var mentionIndex = 0
+
+    /// the "@abc" being typed at the end of the draft, in a group chat
+    var mentionQuery: String? {
+        guard members.count > 2, let at = draft.lastIndex(of: "@") else { return nil }
+        if at > draft.startIndex, !draft[draft.index(before: at)].isWhitespace { return nil }
+        let q = draft[draft.index(after: at)...]
+        guard q.count <= 30, !q.contains("\n"), q.filter({ $0 == " " }).count <= 2 else { return nil }
+        return String(q)
+    }
+
+    var mentionSuggestions: [Member] {
+        guard let q = mentionQuery else { return [] }
+        let me = app.status?.user?.mxid
+        let others = members.filter { $0.userId != me && !$0.userId.hasPrefix("@me:") }
+        let hits = q.isEmpty ? others : others.filter { mentionName($0).looselyContains(q) }
+        return Array(hits.sorted { mentionName($0).localizedCompare(mentionName($1)) == .orderedAscending }.prefix(6))
+    }
+
+    func mentionName(_ m: Member) -> String {
+        let n = nickname(m.userId) ?? m.name
+        return n.isEmpty ? "Użytkownik" : n
+    }
+
+    func pickMention(_ m: Member) {
+        guard let at = draft.lastIndex(of: "@") else { return }
+        draft = String(draft[..<at]) + "@" + mentionName(m) + " "
+        if !mentioned.contains(m) { mentioned.append(m) }
+        mentionIndex = 0
+    }
+
     func send() {
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if UserDefaults.standard.bool(forKey: PrefKey.emoticons) { text = Emoticons.replace(text) }
@@ -265,6 +300,9 @@ final class ConversationModel {
             return
         }
         var body: [String: Any] = ["text": text]
+        let tagged = mentioned.filter { text.contains("@" + mentionName($0)) }
+        if !tagged.isEmpty { body["mentions"] = tagged.map { ["user_id": $0.userId, "name": mentionName($0)] } }
+        mentioned = []
         if let replyTo { body["reply_to"] = replyTo.eventId }
         replyTo = nil
         Task {
@@ -285,6 +323,27 @@ final class ConversationModel {
                 do { try await Engine.shared.upload(roomID: roomID, fileURL: url, replyTo: reply) }
                 catch { sendError = error.localizedDescription }
             }
+        }
+    }
+
+    func sendVoice(_ clip: VoiceRecorder.Clip) {
+        let reply = replyTo?.eventId
+        replyTo = nil
+        let waveform = (try? JSONSerialization.data(withJSONObject: clip.waveform)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        Task {
+            do {
+                try await Engine.shared.upload(roomID: roomID, fileURL: clip.url, replyTo: reply,
+                                               extra: ["voice": "1", "duration_ms": String(clip.durationMs), "waveform": waveform])
+            } catch { sendError = error.localizedDescription }
+            try? FileManager.default.removeItem(at: clip.url)
+        }
+    }
+
+    /// Sends a sticker or GIF seen earlier, by forwarding the message it came in.
+    func sendAgain(eventID: String) {
+        Task {
+            do { try await Engine.shared.post(path + "/forward", ["event_id": eventID]) }
+            catch { sendError = error.localizedDescription }
         }
     }
 
@@ -329,6 +388,24 @@ final class ConversationModel {
         guard index < messages.count else { return [] }
         let msg = messages[index]
         let nextTS = index + 1 < messages.count ? messages[index + 1].ts : Int64.max
-        return receipts.filter { $0.ts >= msg.ts && $0.ts < nextTS && $0.userId != msg.sender }
+        return effectiveReceipts.filter { $0.ts >= msg.ts && $0.ts < nextTS }
+    }
+
+    @ObservationIgnored private var receiptsCache: (key: String, value: [ReadReceipt])?
+
+    /// Read positions moved forward to each person's own newest message: someone who wrote after
+    /// reading has obviously seen everything up to their message, so their avatar sits under it.
+    private var effectiveReceipts: [ReadReceipt] {
+        let key = "\(messages.count)|\(messages.last?.eventId ?? "")|\(receipts.hashValue)"
+        if let c = receiptsCache, c.key == key { return c.value }
+        var lastOwn: [String: Int64] = [:]
+        for m in messages where !m.deleted { lastOwn[m.sender] = max(lastOwn[m.sender] ?? 0, m.ts) }
+        let value = receipts.map { r -> ReadReceipt in
+            var r = r
+            if let own = lastOwn[r.userId], own > r.ts { r.ts = own }
+            return r
+        }
+        receiptsCache = (key, value)
+        return value
     }
 }

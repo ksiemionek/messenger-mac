@@ -98,7 +98,31 @@ struct MessageRow: View, Equatable {
     private var side: HorizontalAlignment { msg.fromMe ? .trailing : .leading }
     private var hasReactions: Bool { msg.reactions?.isEmpty == false }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if msg.isSystem { systemLine } else { bubbleBody }
+    }
+
+    /// A note from Messenger itself, centred and grey, like on the phone.
+    private var systemLine: some View {
+        VStack(spacing: 2) {
+            if showTime {
+                Text(TimeFormat.separator(msg.date))
+                    .font(.caption).foregroundStyle(metaColor)
+                    .padding(.top, 6)
+            }
+            Text(msg.body)
+                .font(.system(size: 12 * textScale))
+                .foregroundStyle(metaColor)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+                .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
+            footer
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+    }
+
+    private var bubbleBody: some View {
         VStack(alignment: side, spacing: 2) {
             if showTime {
                 Text(msg.edited ? "Wiadomość edytowana · \(TimeFormat.separator(msg.date))" : TimeFormat.separator(msg.date))
@@ -137,7 +161,8 @@ struct MessageRow: View, Equatable {
             .padding(.trailing, msg.fromMe ? Self.trailingLane : 0)
             footer
         }
-        .padding(.top, layout.firstInGroup ? 6 : 1)
+        // like the phone app: about 10 pt between people, 2 pt between one person's bubbles
+        .padding(.top, layout.firstInGroup ? 10 : 2)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -363,7 +388,7 @@ struct MessageRow: View, Equatable {
     private var actions: some View {
         let visible = (hovering || showPicker) && !msg.deleted
         return HStack(spacing: 2) {
-            Button { showPicker.toggle() } label: { actionIcon("face.smiling") }
+            Button { showPicker.toggle() } label: { ActionCircle { FilledSmiley().frame(width: 15, height: 15) } }
                 .help("Reaguj")
                 .floatingPanel(isPresented: $showPicker) {
                     EmojiPickerView(mode: .reaction, current: msg.reactions?.first(where: \.mine)?.key, floating: true) { key in
@@ -371,17 +396,19 @@ struct MessageRow: View, Equatable {
                         conv.react(msg, key)
                     }
                 }
-            Button { conv.editing = nil; conv.replyTo = msg } label: { actionIcon("arrowshape.turn.up.left") }
+            Button { conv.editing = nil; conv.replyTo = msg } label: { actionIcon("arrowshape.turn.up.left.fill") }
                 .help("Odpowiedz")
             // a Menu is an AppKit pop-up button that SwiftUI re-syncs on every layout pass (costly with one
             // per row, e.g. while the sidebar animates), so only the hovered row gets the real thing
             if visible {
-                Menu { menuItems } label: { actionIcon("ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .frame(width: 22, height: 22)
-                    .help("Więcej")
+                // the menu's label is drawn by AppKit, which keeps only an image, so the circle goes around it
+                ActionCircle {
+                    Menu { menuItems } label: { Image(nsImage: ActionDots.image) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
+                .help("Więcej")
             } else {
-                actionIcon("ellipsis").frame(width: 22, height: 22)
+                ActionCircle { Image(nsImage: ActionDots.image) }
             }
         }
         .buttonStyle(.plain)
@@ -392,11 +419,7 @@ struct MessageRow: View, Equatable {
     }
 
     private func actionIcon(_ name: String) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 13, weight: .medium))
-            .frame(width: 26, height: 26)
-            .background(Circle().fill(Color.secondary.opacity(0.12)))
-            .contentShape(Circle())
+        ActionCircle { Image(systemName: name).font(.system(size: 13, weight: .medium)) }
     }
 
     @ViewBuilder private var menuItems: some View {
@@ -407,6 +430,9 @@ struct MessageRow: View, Equatable {
                 }
             }
             Button("Odpowiedz") { conv.editing = nil; conv.replyTo = msg }
+            if msg.status != "sending" && msg.status != "failed" && msg.kind != "location" {
+                Button("Przekaż…") { conv.app.forwarding = msg }
+            }
             if !msg.body.isEmpty {
                 Button("Kopiuj") {
                     NSPasteboard.general.clearContents()
@@ -422,9 +448,12 @@ struct MessageRow: View, Equatable {
             if msg.fromMe && msg.kind == "text" {
                 Button("Edytuj") { conv.startEditing(msg) }
             }
+            if msg.fromMe || conv.settings?.canDeleteForMe == true { Divider() }
             if msg.fromMe {
-                Divider()
                 Button("Cofnij wysłanie (usuń u wszystkich)", role: .destructive) { conv.delete(msg) }
+            }
+            if conv.settings?.canDeleteForMe == true && msg.status != "sending" && msg.status != "failed" {
+                Button("Usuń u siebie", role: .destructive) { conv.deleteForMe(msg) }
             }
         }
     }
@@ -444,10 +473,11 @@ struct MessageRow: View, Equatable {
                 } else if layout.showStatus && layout.readers.isEmpty {
                     Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
                 }
+                // read receipts always sit at the right edge, like in Messenger, whoever sent the message
+                if !msg.fromMe { Spacer() }
                 ForEach(layout.readers.prefix(5), id: \.userId) { r in
                     Avatar(path: r.avatar, name: r.name, size: 14).help("Wyświetlone przez: \(r.name)")
                 }
-                if !msg.fromMe { Spacer() }
             }
             .padding(.leading, msg.fromMe ? 0 : 48)
             .padding(.trailing, MessageRow.trailingLane)
@@ -634,4 +664,33 @@ struct FailedMediaView: View {
             self.error = "Messenger nie oddał tego załącznika (\(error.localizedDescription)). Na telefonie powinien być widoczny."
         }
     }
+}
+
+/// A hover action's round button: the circle is always there and lights up under the pointer.
+private struct ActionCircle<Label: View>: View {
+    @ViewBuilder var label: Label
+    @State private var hovered = false
+
+    var body: some View {
+        label
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(Color.secondary.opacity(hovered ? 0.28 : 0.12)))
+            .contentShape(Circle())
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
+    }
+}
+
+/// Three dots in a row, like Messenger's "more" button: an image, since a menu's label can't draw shapes.
+private enum ActionDots {
+    static let image: NSImage = {
+        let d: CGFloat = 3.4, gap: CGFloat = 2.6
+        let img = NSImage(size: NSSize(width: d * 3 + gap * 2, height: d), flipped: false) { _ in
+            // the menu would tint a template image in the label colour; this matches the other icons' .secondary
+            NSColor.secondaryLabelColor.setFill()
+            for i in 0..<3 { NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * (d + gap), y: 0, width: d, height: d)).fill() }
+            return true
+        }
+        return img
+    }()
 }

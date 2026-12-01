@@ -75,6 +75,10 @@ CREATE TABLE IF NOT EXISTS lm_media (
 	name     TEXT NOT NULL DEFAULT '',
 	size     INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS lm_power (
+	room_id TEXT PRIMARY KEY,
+	content TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lm_kv (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -114,6 +118,7 @@ func (s *Store) DeleteRoom(ctx context.Context, roomID id.RoomID) error {
 			"DELETE FROM lm_member WHERE room_id=$1",
 			"DELETE FROM lm_event WHERE room_id=$1",
 			"DELETE FROM lm_receipt WHERE room_id=$1",
+			"DELETE FROM lm_power WHERE room_id=$1",
 		} {
 			if _, err := s.db.Exec(ctx, q, roomID); err != nil {
 				return err

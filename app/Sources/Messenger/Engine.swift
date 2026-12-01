@@ -135,8 +135,15 @@ final class Engine {
         try await request("POST", path, body: body, as: JSONValue.self, timeout: timeout)
     }
 
-    func upload(roomID: String, fileURL: URL, replyTo: String?) async throws {
-        guard let u = url("/api/rooms/\(roomID)/upload") else { return }
+    func upload(roomID: String, fileURL: URL, replyTo: String?, extra: [String: String] = [:]) async throws {
+        var fields = extra
+        if let replyTo { fields["reply_to"] = replyTo }
+        try await uploadFile("/api/rooms/\(roomID)/upload", fileURL: fileURL, fields: fields)
+    }
+
+    /// Sends a file (and form fields) as multipart/form-data.
+    func uploadFile(_ path: String, fileURL: URL, fields: [String: String] = [:]) async throws {
+        guard let u = url(path) else { return }
         let boundary = "mx-\(UUID().uuidString)"
         var body = Data()
         let filename = fileURL.lastPathComponent
@@ -144,7 +151,7 @@ final class Engine {
         func field(_ name: String, _ value: String) {
             body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
         }
-        if let replyTo { field("reply_to", replyTo) }
+        for (k, v) in fields { field(k, v) }
         body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
