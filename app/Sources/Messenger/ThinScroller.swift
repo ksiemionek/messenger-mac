@@ -151,6 +151,29 @@ final class ThinScroller: NSScroller {
         reveal()
     }
 
+    // An overlay scroller takes clicks only while the system thinks it's showing (a moment after a wheel
+    // scroll); this one shows and hides itself, so until the list had been wheel-scrolled – e.g. right
+    // after opening, at the top – presses went through to the list. The lane is ours whenever there's
+    // something to scroll.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard knobProportion < 1, isEnabled, !isHidden else { return super.hitTest(point) }
+        return frame.contains(point) ? self : super.hitTest(point)
+    }
+
+    // The system hit-tests its own knob, a narrow strip at the lane's edge, while the knob shows in the
+    // middle of the lane: move a press onto the system's strip at the same height, so anywhere across the
+    // lane grabs the knob (or pages, above or below it) and the system's own tracking scrolls the list.
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let k = rect(for: .knob)
+        guard k.width > 0, let moved = NSEvent.mouseEvent(
+            with: event.type, location: convert(NSPoint(x: k.midX, y: p.y), to: nil), modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+            eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure)
+        else { return super.mouseDown(with: event) }
+        super.mouseDown(with: moved)
+    }
+
     // the system's knob and track stay undrawn; the knob layer above stands in for them
     override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
     override func drawKnob() { placeKnob() }
