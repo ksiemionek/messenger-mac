@@ -70,6 +70,9 @@ public sealed class ConversationView : Grid
         // the chat column: messages over the theme background, composer below
         var column = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
         column.Children.Add(_scroll);
+        column.Children.Add(_composer.ExtrasHost);
+        _composer.ExtrasHost.SizeChanged += (_, _) => PlaceList();
+        _composer.ExtrasHost.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) PlaceList(); };
         column.Children.Add(_loading);
         column.Children.Add(_composer.Row(1));
         _chat.Children.Add(_background);
@@ -83,7 +86,7 @@ public sealed class ConversationView : Grid
         _header.SizeChanged += (_, _) =>
         {
             _headerHeight = _header.Bounds.Height;
-            _list.Margin = new Thickness(0, _headerHeight, 0, 0);
+            PlaceList();
             _searchList.Margin = new Thickness(0, _headerHeight, 0, 0);
         };
         _chat.Children.Add(_header);
@@ -167,6 +170,7 @@ public sealed class ConversationView : Grid
         var t = _theme;
         var tint = (t.TitleBarTint ?? t.Accent).Brush();
         _header.Background = t.TitleBar is { } bar ? bar.Brush() : (t.Dark ? Palette.Rgb(0, 0, 0, 0.82) : Palette.Rgb(1, 1, 1, 0.86)).Brush();
+        _composer.ExtrasHost.Background = (t.Dark ? Palette.Rgb(0, 0, 0, 0.82) : Palette.Rgb(1, 1, 1, 0.86)).Brush();
         var row = new DockPanel { Margin = new Thickness(8), Height = 36 };
         row.Children.Add(new Avatar(_room.Avatar, _room.DisplayName, 36).Dock(Avalonia.Controls.Dock.Left));
         var info = new IconButton(new Glyph(GlyphKind.Info, 18.25, 18.25, tint), ToggleInfo, Loc.T("Ustawienia czatu")).VCenter().Margin(0, 0, 9, 0);
@@ -182,6 +186,19 @@ public sealed class ConversationView : Grid
         _headerStack.Children.Clear();
         _headerStack.Children.Add(row);
         if (_searching) { _headerStack.Children.Add(_searchBar!); _headerStack.Children.Add(new Border { Height = 1, Background = Th.Separator.Brush() }); }
+    }
+
+    /// Leaves room in the list for the header above and the composer's glass panel below, which both
+    /// float over it; a list resting at the bottom stays there.
+    void PlaceList()
+    {
+        var extras = _composer.ExtrasHost.IsVisible ? _composer.ExtrasHost.Bounds.Height : 0;
+        var m = new Thickness(0, _headerHeight, 0, extras);
+        if (_list.Margin == m) return;
+        var stay = _atBottom;
+        _list.Margin = m;
+        _jumpButton.Margin = new Thickness(16, 16, 16, 16 + extras);
+        if (stay) Dispatcher.UIThread.Post(() => ScrollToEnd(false), DispatcherPriority.Background);
     }
 
     ShadowBorder BuildJumpButton()
@@ -432,6 +449,7 @@ public sealed class ConversationView : Grid
         _ = Show(j.EventId, j.Ts);
     }
 
+    public void AddPending(string path) => _conv.AddPending([path]);
     public void FocusComposer() => _composer.FocusInput();
     public void SetDraft(string s) => _conv.Draft = s;
 

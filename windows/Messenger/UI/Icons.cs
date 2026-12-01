@@ -121,6 +121,8 @@ public sealed class Icon : Control
         P($"M{F(x + 2.2)} {F(y)} H{F(x + w - 5.6)} V{F(y + 4)} Q{F(x + w - 5.6)} {F(y + 5.6)} {F(x + w - 4)} {F(y + 5.6)} H{F(x + w)} V{F(y + h - 2.2)} Q{F(x + w)} {F(y + h)} {F(x + w - 2.2)} {F(y + h)} H{F(x + 2.2)} Q{F(x)} {F(y + h)} {F(x)} {F(y + h - 2.2)} V{F(y + 2.2)} Q{F(x)} {F(y)} {F(x + 2.2)} {F(y)} Z"),
         Soft($"M{F(x + w - 4.2)} {F(y + 0.2)} L{F(x + w - 0.2)} {F(y + 4.2)} H{F(x + w - 3.2)} Q{F(x + w - 4.2)} {F(y + 4.2)} {F(x + w - 4.2)} {F(y + 3.2)} Z", 0.6));
 
+    static Geometry Speaker() => Soft("M2.8 9 H6.6 L12.2 4.4 V19.6 L6.6 15 H2.8 Z", 1);
+
     static Geometry Ellipsis3() => U(Ci(5, 12, 1.9), Ci(12, 12, 1.9), Ci(19, 12, 1.9));
 
     // MARK: the icons
@@ -149,6 +151,10 @@ public sealed class Icon : Control
 
         Symbol.Play => Soft("M7.4 4.8 L19 12 L7.4 19.2 Z", 2),
         Symbol.Pause => U(RR(5.8, 4.4, 4.2, 15.2, 1.3), RR(14, 4.4, 4.2, 15.2, 1.3)),
+        // filled speakers, like SF's speaker.wave.2.fill / .1.fill / speaker.slash.fill
+        Symbol.Speaker2 => U(Speaker(), St("M15.2 9.4 A3.8 3.8 0 0 1 15.2 14.6", 2), St("M17.9 6.6 A7.4 7.4 0 0 1 17.9 17.4", 2)),
+        Symbol.Speaker1 => U(Speaker(), St("M15.2 9.4 A3.8 3.8 0 0 1 15.2 14.6", 2)),
+        Symbol.SpeakerMute => U(Speaker(), St("M15.6 9.4 L20.6 14.6 M20.6 9.4 L15.6 14.6", 2)),
         Symbol.Mic => U(RR(8.4, 2.4, 7.2, 12.2, 3.6), St("M5.4 11 A6.6 6.6 0 0 0 18.6 11 M12 17.6 V21.2", 1.9)),
         Symbol.Camera => U(X(U(RR(2.2, 6.4, 19.6, 14, 3), Soft("M8.4 6.6 L9.6 4.5 Q10 3.8 10.8 3.8 H13.2 Q14 3.8 14.4 4.5 L15.6 6.6 Z", 0.8)), Ci(12, 13.3, 4.8)), Ci(12, 13.3, 3.2)),
         Symbol.Image => Photo(2.4, 4.4, 19.2, 15.2),

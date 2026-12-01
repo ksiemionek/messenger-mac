@@ -323,7 +323,7 @@ struct MessageRow: View, Equatable {
             let size = mediaSize(m)
             if let url {
                 Group {
-                    if m.gif == true { LoopingVideo(url: url) } else { VideoPlayerView(url: url) }
+                    if m.gif == true { LoopingVideo(url: url) } else { VideoPlayerView(url: url, durationMs: m.durationMs) }
                 }
                 .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
                 .frame(maxWidth: size.width)

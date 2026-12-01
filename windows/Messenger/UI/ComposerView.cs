@@ -23,6 +23,8 @@ public sealed class ComposerView : Border
     ChatTheme _theme;
     readonly StackPanel _stack = new();
     readonly StackPanel _extras = new();
+    /// the glass panel holding the attachments, reply banner and the like, above the input row
+    public Border ExtrasHost { get; } = new() { VerticalAlignment = VerticalAlignment.Bottom, Padding = new Thickness(0, 0, 0, 8), IsVisible = false };
     readonly Grid _inputRow = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
     readonly Border _field = new();
     readonly TextBox _input;
@@ -102,7 +104,9 @@ public sealed class ComposerView : Border
         _inputRow.Children.Add(_sendSlot.Col(2));
         _inputRow.Margin = new Thickness(11.5, EdgeInset, 10.5, EdgeInset);
 
-        _stack.Children.Add(_extras);
+        // the attachments, reply banner and the like float over the bottom of the message list (the
+        // conversation places ExtrasHost), see-through like the header, so the messages carry on under them
+        ExtrasHost.Child = _extras;
         _stack.Children.Add(_inputRow);
         Child = _stack;
 
@@ -360,6 +364,7 @@ public sealed class ComposerView : Border
         }
         var suggestions = _conv.MentionSuggestions;
         if (suggestions.Count > 0) _extras.Children.Add(MentionList(suggestions));
+        ExtrasHost.IsVisible = _extras.Children.Count > 0;
     }
 
     Control Banner(string title, string text, Action close)

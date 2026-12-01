@@ -144,13 +144,23 @@ public sealed class AnimatedImage : Control
     }
 }
 
-/// A video in the chat: the poster frame with a play button; plays inline (GIF videos loop silently on their own).
+/// A video in the chat, with controls like the phone's: the length in a corner (counting down while it
+/// plays) and a round play / pause button in the middle; with the pointer over it a capsule along the
+/// bottom shows the time, a seek bar and a speaker whose volume slider slides out beside it. GIF videos
+/// loop silently on their own, without controls.
 public sealed class VideoView : Panel
 {
     readonly MediaInfo _media;
     readonly bool _loop;
     readonly Image _frame = new() { Stretch = Stretch.UniformToFill };
     readonly Border _play;
+    readonly Border _chip;
+    readonly TextBlock _chipText;
+    readonly Border _bar;
+    readonly TextBlock _timeText;
+    readonly Scrub _seek;
+    readonly Scrub _volume;
+    readonly Border _speaker;
     LibVLCSharp.Shared.MediaPlayer? _player;
     WriteableBitmap? _bitmap;
     IntPtr _buffer;
@@ -158,22 +168,82 @@ public sealed class VideoView : Panel
     readonly object _lock = new();
     bool _framePending;
 
+    bool _playing, _hover, _scrubbing, _volumeOpen;
+    long _timeMs, _lengthMs;
+    double _vol = 1;
+    double? _pendingSeek;
+    IDisposable? _leave, _volAnim;
+
+    static readonly IBrush Shade = new SolidColorBrush(Colors.Black, 0.55);
+
     public VideoView(MediaInfo media, bool loopMuted)
     {
         _media = media;
         _loop = loopMuted;
+        _lengthMs = media.DurationMs ?? 0;
         Background = Brushes.Black;
         Children.Add(new RemoteImage(media.Thumb, 340) { Background = null });
         Children.Add(_frame);
+
+        _chipText = K.Text("", 11, FontWeight.Medium, Brushes.White);
+        _chip = new Border
+        {
+            Child = _chipText, Background = Shade, CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8),
+            IsHitTestVisible = false, IsVisible = !loopMuted,
+        };
+        Children.Add(_chip);
+
         _play = new Border
         {
-            Width = 48, Height = 48, CornerRadius = new CornerRadius(24), Background = new SolidColorBrush(Colors.Black, 0.5),
-            Child = K.Icon(Symbol.Play, 22, Brushes.White, filled: true).Center(), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            IsVisible = !loopMuted, IsHitTestVisible = false,
+            Width = 52, Height = 52, CornerRadius = new CornerRadius(26), Background = Shade,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand), IsVisible = !loopMuted,
+            Transitions = [new Avalonia.Animation.DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(150) }],
         };
+        _play.PointerPressed += (_, e) => e.Handled = true;
+        _play.PointerReleased += (_, e) => { e.Handled = true; Toggle(); };
         Children.Add(_play);
+
+        _timeText = K.Text("0:00", 11, FontWeight.Medium, new SolidColorBrush(Colors.White, 0.9)).VCenter();
+        _timeText.MinWidth = 28;
+        _seek = new Scrub { Height = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0) };
+        _seek.Scrubbed += (f, done) =>
+        {
+            _scrubbing = !done;
+            Seek(f);
+        };
+        _volume = new Scrub { Height = 16, Width = 0, Opacity = 0, VerticalAlignment = VerticalAlignment.Center, Fraction = 1 };
+        _volume.Scrubbed += (f, _) => SetVolume(f);
+        _speaker = new Border { Width = 22, Height = 22, Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), VerticalAlignment = VerticalAlignment.Center };
+        _speaker.PointerPressed += (_, e) => e.Handled = true;
+        _speaker.PointerReleased += (_, e) => { e.Handled = true; SetVolume(_vol == 0 ? 1 : 0); };
+        var volumeGroup = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Background = Brushes.Transparent, Children = { _volume, _speaker } };
+        volumeGroup.PointerEntered += (_, _) => OpenVolume(true);
+        volumeGroup.PointerExited += (_, _) => OpenVolume(false);
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        row.Children.Add(_timeText.Col(0));
+        row.Children.Add(_seek.Col(1));
+        row.Children.Add(volumeGroup.Col(2));
+        _bar = new Border
+        {
+            Child = row, Height = 34, CornerRadius = new CornerRadius(17), Padding = new Thickness(12, 0, 8, 0), Background = Shade,
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(8), Opacity = 0, IsHitTestVisible = false, IsVisible = !loopMuted,
+            Transitions = [new Avalonia.Animation.DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(150) }],
+        };
+        // presses on the capsule's empty parts don't reach the video (which would play / pause)
+        _bar.PointerPressed += (_, e) => e.Handled = true;
+        Children.Add(_bar);
+
         Cursor = new Cursor(StandardCursorType.Hand);
         this.OnTap(Toggle);
+        if (!loopMuted)
+        {
+            // a leave is acted on a moment later and a move back in cancels it, so the controls don't flash
+            PointerEntered += (_, _) => SetHover(true);
+            PointerMoved += (_, _) => { if (!_hover || _leave != null) SetHover(true); };
+            PointerExited += (_, _) => { _leave?.Dispose(); _leave = K.After(120, () => { _leave = null; SetHover(false); }); };
+        }
         ContextRequested += (_, _) =>
         {
             if (Engine.Shared.MediaUrl(_media.Url) is not { } url) return;
@@ -187,15 +257,97 @@ public sealed class VideoView : Panel
             ContextMenu = m;
         };
         AttachedToVisualTree += (_, _) => { if (_loop) Start(); };
-        DetachedFromVisualTree += (_, _) => StopPlayer();
+        DetachedFromVisualTree += (_, _) => { StopPlayer(); _playing = false; Refresh(); };
+        Refresh();
+    }
+
+    public void DevHover(bool on) => SetHover(on);
+    public void DevToggle() => Toggle();
+    public void DevSeek(double f) { _scrubbing = false; Seek(f); }
+    public void DevVolume(bool open) => OpenVolume(open);
+
+    void SetHover(bool on)
+    {
+        _leave?.Dispose(); _leave = null;
+        if (_hover == on) return;
+        _hover = on;
+        if (!on && _volumeOpen) OpenVolume(false);
+        Refresh();
+    }
+
+    void OpenVolume(bool open)
+    {
+        if (_volumeOpen == open) return;
+        _volumeOpen = open;
+        _volAnim?.Dispose();
+        var from = _volume.Width; var to = open ? 44.0 : 0;
+        _volAnim = Anim.Run(180, t =>
+        {
+            var e = Anim.EaseOut(t);
+            _volume.Width = from + (to - from) * e;
+            _volume.Opacity = open ? e : 1 - e;
+        });
+    }
+
+    static string Clock(double seconds)
+    {
+        var s = (int)Math.Max(seconds, 0);
+        return $"{s / 60}:{s % 60:00}";
+    }
+
+    /// Puts the controls in step with the player.
+    void Refresh()
+    {
+        if (_loop) return;
+        var length = _lengthMs / 1000.0;
+        // counts down while the clip plays, like a phone's player
+        _chip.IsVisible = length > 0;
+        _chipText.Text = Clock(Math.Ceiling(length - _timeMs / 1000.0));
+        _timeText.Text = Clock(_timeMs / 1000.0);
+        if (!_scrubbing) _seek.Fraction = _lengthMs > 0 ? (double)_timeMs / _lengthMs : 0;
+        var showPlay = !_playing || _hover;
+        _play.Opacity = showPlay ? 1 : 0;
+        _play.IsHitTestVisible = showPlay;
+        var icon = _playing ? Symbol.Pause : Symbol.Play;
+        if (_play.Tag is not Symbol cur || cur != icon)
+        {
+            _play.Tag = icon;
+            _play.Child = K.Icon(icon, 22, Brushes.White, filled: true).Center().Margin(icon == Symbol.Play ? 3 : 0, 0, 0, 0);
+            ToolTip.SetTip(_play, Loc.T(_playing ? "Wstrzymaj" : "Odtwórz"));
+        }
+        _bar.Opacity = _hover ? 1 : 0;
+        _bar.IsHitTestVisible = _hover;
+        var spk = _vol == 0 ? Symbol.SpeakerMute : _vol < 0.5 ? Symbol.Speaker1 : Symbol.Speaker2;
+        if (_speaker.Tag is not Symbol s || s != spk)
+        {
+            _speaker.Tag = spk;
+            _speaker.Child = K.Icon(spk, 15, Brushes.White, filled: true).Center();
+        }
+        _volume.Fraction = _vol;
+    }
+
+    void SetVolume(double v)
+    {
+        _vol = Math.Clamp(v, 0, 1);
+        if (_player is { } p) { p.Volume = (int)Math.Round(_vol * 100); p.Mute = _vol == 0; }
+        Refresh();
+    }
+
+    void Seek(double f)
+    {
+        f = Math.Clamp(f, 0, 1);
+        if (_lengthMs > 0) _timeMs = (long)(f * _lengthMs);
+        Refresh();
+        if (_player == null) { _pendingSeek = f; Start(); return; }
+        if (_lengthMs > 0) _player.Time = (long)(f * _lengthMs);
     }
 
     void Toggle()
     {
         if (_loop) { AppModel.Shared.ViewerImage = null; return; }
         if (_player == null) { Start(); return; }
-        if (_player.IsPlaying) { _player.Pause(); _play.IsVisible = true; }
-        else { _player.Play(); _play.IsVisible = false; }
+        if (_player.IsPlaying) _player.Pause();
+        else _player.Play();
     }
 
     void Start()
@@ -207,19 +359,39 @@ public sealed class VideoView : Panel
         }
         var media = new Media(lib, url);
         if (_loop) { media.AddOption(":input-repeat=65535"); media.AddOption(":no-audio"); }
-        _player = new LibVLCSharp.Shared.MediaPlayer(media) { Mute = _loop };
-        _player.SetVideoFormatCallbacks(Format, Cleanup);
-        _player.SetVideoCallbacks(LockFrame, null, Display);
-        _player.EndReached += (_, _) => Dispatcher.UIThread.Post(() =>
+        var player = new LibVLCSharp.Shared.MediaPlayer(media) { Mute = _loop || _vol == 0 };
+        _player = player;
+        player.SetVideoFormatCallbacks(Format, Cleanup);
+        player.SetVideoCallbacks(LockFrame, null, Display);
+        if (!_loop)
         {
-            if (_loop) return;
-            _play.IsVisible = true;
-            var p = _player;
+            // LibVLC's events come on its own threads; and it mustn't be called back from inside one
+            player.Playing += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (_player != player) return;
+                player.Volume = (int)Math.Round(_vol * 100);
+                if (_pendingSeek is { } f && _lengthMs > 0) player.Time = (long)(f * _lengthMs);
+                _pendingSeek = null;
+                _playing = true; Refresh();
+            });
+            player.Paused += (_, _) => Dispatcher.UIThread.Post(() => { if (_player == player) { _playing = false; Refresh(); } });
+            player.TimeChanged += (_, e) => Dispatcher.UIThread.Post(() =>
+            {
+                if (_player != player || _scrubbing) return;
+                _timeMs = e.Time; Refresh();
+            }, DispatcherPriority.Background);
+            player.LengthChanged += (_, e) => Dispatcher.UIThread.Post(() => { if (_player == player && e.Length > 0) { _lengthMs = e.Length; Refresh(); } });
+        }
+        player.EndReached += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (_loop || _player != player) return;
+            // back to the start, ready to play again
             _player = null;
-            ThreadPool.QueueUserWorkItem(_ => p?.Dispose());
+            _playing = false; _timeMs = 0;
+            Refresh();
+            ThreadPool.QueueUserWorkItem(_ => player.Dispose());
         });
-        _player.Play();
-        _play.IsVisible = false;
+        player.Play();
     }
 
     uint Format(ref IntPtr opaque, IntPtr chroma, ref uint width, ref uint height, ref uint pitches, ref uint lines)
@@ -285,6 +457,62 @@ public sealed class VideoView : Panel
         var p = _player;
         _player = null;
         if (p != null) ThreadPool.QueueUserWorkItem(_ => { try { p.Stop(); p.Dispose(); } catch { } });
+    }
+}
+
+/// A thin white track with a round knob; press or drag anywhere along it.
+public sealed class Scrub : Control
+{
+    double _fraction;
+    public double Fraction { get => _fraction; set { if (Math.Abs(_fraction - value) > 0.0005) { _fraction = value; InvalidateVisual(); } } }
+    /// the fraction under the pointer, and whether the drag has ended
+    public event Action<double, bool>? Scrubbed;
+    static readonly IBrush Track = new SolidColorBrush(Colors.White, 0.35);
+
+    public Scrub()
+    {
+        Cursor = new Cursor(StandardCursorType.Hand);
+        ClipToBounds = false;
+    }
+
+    double At(PointerEventArgs e) => Bounds.Width > 0 ? Math.Clamp(e.GetPosition(this).X / Bounds.Width, 0, 1) : 0;
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        e.Pointer.Capture(this);
+        e.Handled = true;
+        Fraction = At(e);
+        Scrubbed?.Invoke(Fraction, false);
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (e.Pointer.Captured != this) return;
+        Fraction = At(e);
+        Scrubbed?.Invoke(Fraction, false);
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (e.Pointer.Captured != this) return;
+        e.Pointer.Capture(null);
+        e.Handled = true;
+        Fraction = At(e);
+        Scrubbed?.Invoke(Fraction, true);
+    }
+
+    public override void Render(DrawingContext ctx)
+    {
+        var w = Bounds.Width; if (w <= 0) return;
+        var y = Bounds.Height / 2;
+        ctx.DrawRectangle(Track, null, new RoundedRect(new Rect(0, y - 2, w, 4), 2));
+        var x = w * _fraction;
+        ctx.DrawRectangle(Brushes.White, null, new RoundedRect(new Rect(0, y - 2, x, 4), 2));
+        ctx.DrawEllipse(Brushes.White, null, new Point(Math.Clamp(x, 5, Math.Max(w - 5, 5)), y), 5, 5);
     }
 }
 

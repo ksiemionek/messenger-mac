@@ -38,6 +38,8 @@ struct ConversationView: View {
     @State private var showSearchList = false
     /// height of the header (and search bar); the messages scroll under it
     @State private var headerHeight: CGFloat = 52
+    /// height of the composer's glass (attachments, reply banner) over the bottom of the list
+    @State private var accessoryHeight: CGFloat = 0
     @FocusState private var searchFocused: Bool
 
     private var theme: ChatTheme { conv.theme(scheme) }
@@ -52,8 +54,11 @@ struct ConversationView: View {
                 messageList
                     .contentMargins(.top, headerHeight, for: .scrollContent)
                     .contentMargins(.top, headerHeight, for: .scrollIndicators)
+                    .contentMargins(.bottom, accessoryHeight, for: .scrollContent)
+                    .contentMargins(.bottom, accessoryHeight, for: .scrollIndicators)
                     .clipped()
-                ComposerView(conv: conv, theme: theme, quickEmoji: conv.quickEmoji)
+                ComposerView(conv: conv, theme: theme, quickEmoji: conv.quickEmoji,
+                             onAccessoryHeight: { accessoryHeight = $0 })
             }
             .background { ThemeBackground(theme: theme) }
             .overlay(alignment: .top) {
@@ -314,6 +319,7 @@ struct ConversationView: View {
                     .buttonStyle(PlainIconButtonStyle())
                     .accessibilityLabel("Przewiń na dół")
                     .padding(16)
+                    .padding(.bottom, accessoryHeight)
                 }
             }
             .overlay {

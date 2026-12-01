@@ -1,3 +1,4 @@
+using Avalonia.VisualTree;
 using System.IO.Pipes;
 using Avalonia;
 using Avalonia.Controls;
@@ -413,6 +414,19 @@ public static class DevHook
                 var gt = new Typeface(arg.Length > 0 ? new FontFamily(arg) : UI.Th.Font).GlyphTypeface;
                 var m = gt.Metrics;
                 return $"{gt.FamilyName} em={m.DesignEmHeight} asc={m.Ascent} desc={m.Descent} gap={m.LineGap}";
+            }
+            case "pending": ConversationView.Current?.AddPending(arg); break;
+            case "video":
+            {
+                // video hover 1|0, video toggle, video seek 0.5
+                var v = w.GetVisualDescendants().OfType<VideoView>().LastOrDefault();
+                var a = arg.Split(' ');
+                if (v == null) return "no video";
+                if (a[0] == "hover") v.DevHover(a.Length > 1 && a[1] == "1");
+                else if (a[0] == "toggle") v.DevToggle();
+                else if (a[0] == "seek") v.DevSeek(double.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture));
+                else if (a[0] == "volume") v.DevVolume(a.Length > 1 && a[1] == "1");
+                break;
             }
             case "esc": Dialogs.Host?.Children.OfType<Grid>().LastOrDefault()?.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape }); break;
             default: return "unknown command";

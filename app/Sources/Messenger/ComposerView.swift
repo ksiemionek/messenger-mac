@@ -25,7 +25,55 @@ struct ComposerView: View {
     /// the icons are folded behind the arrow (see `folding`)
     @State private var folded = false
 
+    /// Gets the height of the attachments, reply banner and the like, which float as glass over the
+    /// bottom of the message list, so the list can leave room for them.
+    var onAccessoryHeight: (CGFloat) -> Void = { _ in }
+
+    private var hasAccessory: Bool {
+        !conv.pending.isEmpty || conv.replyTo != nil || conv.editing != nil
+            || recorder.error != nil || conv.sendError != nil || !conv.mentionSuggestions.isEmpty
+    }
+
     var body: some View {
+        inputArea
+        // over a wallpaper the bar stays transparent, like in Messenger
+        .background(theme.hasBackground ? .clear : (theme.composer ?? .clear))
+        // Attachments, the reply banner and the like sit on see-through glass above the bar, so the
+        // messages scroll on under them, blurred, rather than ending at a hard edge. Hung from the
+        // bar's top edge, over the list.
+        .overlay(alignment: .top) {
+            // a line along the bar's top edge, with the glass standing on it
+            Color.clear.frame(height: 0).overlay(alignment: .bottom) {
+                if hasAccessory {
+                    accessories
+                        .padding(.bottom, 8)
+                        .frame(maxWidth: .infinity)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background { PanelGlass(dark: scheme == .dark) }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onAccessoryHeight($0) }
+                        .onDisappear { onAccessoryHeight(0) }
+                }
+            }
+        }
+        .onAppear {
+            focused = true
+            installPasteMonitor()
+        }
+        .onDisappear {
+            recorder.cancel()
+            if let m = pasteMonitor { NSEvent.removeMonitor(m) }
+            pasteMonitor = nil
+        }
+        .onChange(of: focused) { focusBox.focused = focused }
+        .onChange(of: conv.replyTo) { if conv.replyTo != nil { focused = true } }
+        .onChange(of: conv.editing) { if conv.editing != nil { focused = true } }
+    }
+
+    @ViewBuilder private var inputArea: some View {
+        if recorder.isRecording { recordingRow } else { inputRow }
+    }
+
+    private var accessories: some View {
         VStack(spacing: 0) {
             if !conv.pending.isEmpty { pendingStrip }
             if let reply = conv.replyTo { banner(title: reply.fromMe ? "Odpowiadasz sobie" : "Odpowiadasz: \(reply.senderName)",
@@ -41,22 +89,7 @@ struct ComposerView: View {
                 .padding(.horizontal, 14).padding(.vertical, 6)
             }
             if !conv.mentionSuggestions.isEmpty { mentionList }
-            if recorder.isRecording { recordingRow } else { inputRow }
         }
-        // over a wallpaper the bar stays transparent, like in Messenger
-        .background(theme.hasBackground ? .clear : (theme.composer ?? .clear))
-        .onAppear {
-            focused = true
-            installPasteMonitor()
-        }
-        .onDisappear {
-            recorder.cancel()
-            if let m = pasteMonitor { NSEvent.removeMonitor(m) }
-            pasteMonitor = nil
-        }
-        .onChange(of: focused) { focusBox.focused = focused }
-        .onChange(of: conv.replyTo) { if conv.replyTo != nil { focused = true } }
-        .onChange(of: conv.editing) { if conv.editing != nil { focused = true } }
     }
 
     /// Copied from Messenger: plus, camera, photos, GIF and mic (drawn in ComposerIcons.swift) about half

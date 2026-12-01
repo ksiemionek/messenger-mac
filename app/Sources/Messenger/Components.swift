@@ -189,17 +189,229 @@ struct LoopingVideo: NSViewRepresentable {
     }
 }
 
-struct VideoPlayerView: NSViewRepresentable {
+/// A video in a message bubble, with Messenger-phone-style controls of our own: the length in a corner,
+/// a big play button in the middle while paused (and while the pointer is over a playing video), and on
+/// hover a capsule along the bottom with the time, a seek bar and a volume button whose slider slides out.
+struct VideoPlayerView: View {
     let url: URL
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .inline
-        view.videoGravity = .resizeAspect
-        view.player = AVPlayer(url: url)
+    var durationMs: Int?
+    @State private var model: VideoModel?
+    @State private var hovering = false
+    @State private var leave: Task<Void, Never>?
+
+    var body: some View {
+        ZStack {
+            if let model {
+                PlayerSurface(player: model.player)
+                VideoControls(model: model, hovering: hovering, durationMs: durationMs)
+            } else {
+                Color.black
+            }
+        }
+        .contentShape(Rectangle())
+        // A leave is only acted on a moment later, and a move back in cancels it: a hover that blips off
+        // and on as the controls appear under the pointer would otherwise flash them.
+        .onContinuousHover { phase in
+            switch phase {
+            case .active:
+                leave?.cancel(); leave = nil
+                if !hovering { withAnimation(.easeOut(duration: 0.15)) { hovering = true } }
+            case .ended:
+                leave?.cancel()
+                leave = Task {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { hovering = false }
+                }
+            }
+        }
+        .onAppear { if model == nil { model = VideoModel(url: url) } }
+        .onDisappear { model?.player.pause() }
+    }
+}
+
+/// The player's state for the controls: playing, the time (updated a few times a second), the length.
+@MainActor
+@Observable
+final class VideoModel {
+    let player: AVPlayer
+    var playing = false
+    var time: Double = 0
+    var duration: Double = 0
+    var volume: Float = 1 { didSet { player.volume = volume; player.isMuted = volume == 0 } }
+    var scrubbing = false
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+
+    init(url: URL) {
+        player = AVPlayer(url: url)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if !self.scrubbing { self.time = t.seconds.isFinite ? t.seconds : 0 }
+                if let d = self.player.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
+                self.playing = self.player.rate != 0
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: player.currentItem, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // back to the start, ready to play again, like the phone app
+                self?.player.seek(to: .zero)
+                self?.playing = false
+                self?.time = 0
+            }
+        }
+    }
+
+    isolated deinit {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    }
+
+    func toggle() {
+        if player.rate != 0 { player.pause(); playing = false } else { player.play(); playing = true }
+    }
+
+    func seek(to fraction: Double) {
+        guard duration > 0 else { return }
+        time = min(max(fraction, 0), 1) * duration
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+}
+
+private struct PlayerSurface: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface()
+        view.playerLayer.player = player
         return view
     }
-    func updateNSView(_ nsView: AVPlayerView, context: Context) {}
-    static func dismantleNSView(_ nsView: AVPlayerView, coordinator: ()) { nsView.player?.pause() }
+    func updateNSView(_ nsView: Surface, context: Context) {}
+
+    /// Just the picture: a bare player layer rather than AVPlayerView, which keeps tracking areas and a
+    /// cursor of its own that fight the SwiftUI hover above it (the controls flickered while playing).
+    /// Takes no clicks; the controls over it do.
+    final class Surface: NSView {
+        let playerLayer = AVPlayerLayer()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            playerLayer.videoGravity = .resizeAspect
+            layer?.addSublayer(playerLayer)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layout() {
+            super.layout()
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            playerLayer.frame = bounds
+            CATransaction.commit()
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+private struct VideoControls: View {
+    @Bindable var model: VideoModel
+    let hovering: Bool
+    let durationMs: Int?
+    @State private var volumeOpen = false
+
+    private static let shade = Color.black.opacity(0.55)
+
+    var body: some View {
+        let length = model.duration > 0 ? model.duration : Double(durationMs ?? 0) / 1000
+        ZStack {
+            if length > 0 {
+                // counts down while the clip plays, like a phone's player
+                Text(Self.format(max(length - model.time, 0).rounded(.up)))
+                    .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    .contentTransition(.numericText(countsDown: true))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill(Self.shade))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+            if !model.playing || hovering {
+                Button { model.toggle() } label: {
+                    Image(systemName: model.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.white)
+                        .offset(x: model.playing ? 0 : 2)
+                        .frame(width: 52, height: 52)
+                        .background(Circle().fill(Self.shade))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity)
+            }
+            if hovering {
+                bar(length: length)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(8)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func bar(length: Double) -> some View {
+        HStack(spacing: 8) {
+            Text(Self.format(model.time)).font(.system(size: 11, weight: .medium)).monospacedDigit()
+                .foregroundStyle(.white.opacity(0.9))
+            SeekBar(fraction: length > 0 ? model.time / length : 0, onScrub: { f, done in
+                model.scrubbing = !done
+                model.seek(to: f)
+            })
+            HStack(spacing: 6) {
+                if volumeOpen {
+                    SeekBar(fraction: Double(model.volume), onScrub: { f, _ in model.volume = Float(min(max(f, 0), 1)) })
+                        .frame(width: 44)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                Button { model.volume = model.volume == 0 ? 1 : 0 } label: {
+                    Image(systemName: model.volume == 0 ? "speaker.slash.fill" : model.volume < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .onHover { h in withAnimation(.easeOut(duration: 0.18)) { volumeOpen = h } }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(Capsule().fill(Self.shade))
+    }
+
+    static func format(_ seconds: Double) -> String {
+        let s = Int(seconds.rounded(.down))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// A thin white track with a round knob; click or drag anywhere along it.
+private struct SeekBar: View {
+    let fraction: Double
+    let onScrub: (Double, Bool) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let f = min(max(fraction, 0), 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.3)).frame(height: 4)
+                Capsule().fill(.white).frame(width: g.size.width * f, height: 4)
+                Circle().fill(.white).frame(width: 10, height: 10).offset(x: g.size.width * f - 5)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { onScrub($0.location.x / max(g.size.width, 1), false) }
+                .onEnded { onScrub($0.location.x / max(g.size.width, 1), true) })
+        }
+        .frame(height: 18)
+    }
 }
 
 // MARK: - audio (voice messages)
