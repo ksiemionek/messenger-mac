@@ -5,6 +5,9 @@
   (E2EE), history, photos, videos, voice messages, reactions, edits, unsends, replies and read receipts.
   Instead of a Matrix server (as in Beeper), everything goes into a local SQLite database on your Mac.
 - **App** (`app/`, SwiftUI): the native interface, system notifications and the Dock badge.
+- **Windows app** (`windows/`, C# with [Avalonia](https://avaloniaui.net)): the same interface, animations and
+  icons for Windows 10 and 11, running the same engine; logs in through WebView2, with toast notifications
+  and a taskbar badge. Its data lives in `%APPDATA%\Messenger`.
 
 Data (session, messages, media) lives in `~/Library/Application Support/local.messenger.native/`.
 The engine log is `engine.log` in the same folder.
@@ -33,6 +36,10 @@ Go to System Settings → Privacy & Security and click "Open Anyway", or run thi
 xattr -dr com.apple.quarantine /Applications/Messenger.app
 ```
 
+**Windows** (64-bit Windows 10 or 11): download `Messenger-…-windows.zip`, unpack it anywhere and run
+**Messenger.exe** from the Messenger folder. The app isn't signed, so SmartScreen may warn the first time:
+click "More info" → "Run anyway".
+
 Builds are made automatically by GitHub Actions (`.github/workflows/release.yml`): every push to `main`
 checks that the app still builds, and pushing a tag, e.g. `git tag v1.1 && git push origin v1.1`,
 publishes a new version on the Releases page.
@@ -48,6 +55,14 @@ cd native
 ./build.sh                  # builds build/Messenger.app
 ./build.sh install          # or: builds it and installs it into /Applications
 ./build.sh dmg              # or: builds it and packs it into build/Messenger.dmg
+```
+
+The Windows version builds on any system with the .NET 11 SDK and, for the engine, a MinGW cross compiler
+(`brew install mingw-w64` on a Mac):
+
+```bash
+(cd engine && GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc go build -o ../build/win/Messenger/messenger-engine.exe .)
+dotnet publish windows/Messenger -r win-x64 -c Release --self-contained true -o build/win/Messenger
 ```
 
 On first launch, log in to your Facebook account in the app window. If you have encrypted chats,

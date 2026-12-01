@@ -122,7 +122,7 @@ func newEngine(dataDir, token string, log zerolog.Logger) (*Engine, error) {
 	db, err := dbutil.NewFromConfig("messenger-native", dbutil.Config{
 		PoolConfig: dbutil.PoolConfig{
 			Type:         "sqlite3-fk-wal",
-			URI:          "file:" + filepath.Join(dataDir, "messenger.db") + "?_txlock=immediate",
+			URI:          "file:" + filepath.ToSlash(filepath.Join(dataDir, "messenger.db")) + "?_txlock=immediate",
 			MaxOpenConns: 5,
 			MaxIdleConns: 1,
 		},
