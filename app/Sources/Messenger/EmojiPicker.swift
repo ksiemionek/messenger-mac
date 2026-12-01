@@ -59,11 +59,21 @@ final class EmojiCatalog {
     }
 }
 
+private extension Color {
+    /// dark grey in dark mode, white in light mode
+    static let pickerFill = Color(nsColor: NSColor(name: nil) { a in
+        a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : .white
+    })
+}
+
 private extension View {
-    /// glass background (and a little room for the panel's shadow) when the picker floats on its own
+    /// solid background like the phone app's reaction bar (and a little room for the panel's shadow)
+    /// when the picker floats on its own
     @ViewBuilder func chrome<S: Shape>(_ on: Bool, _ shape: S) -> some View {
         if on {
-            self.glassBackground(in: shape).clipShape(shape).padding(1)
+            self.background(shape.fill(Color.pickerFill))
+                .overlay(shape.stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .clipShape(shape).padding(1)
         } else {
             self
         }
@@ -141,6 +151,12 @@ struct EmojiPickerView: View {
                             .offset(x: 0.5)
                             .frame(width: 44, height: 44)
                             .background(Circle().fill(slotBackground(i, e)))
+                            // my current reaction gets a small dot underneath, like in the phone app
+                            .overlay(alignment: .bottom) {
+                                Circle().fill(Color.secondary).frame(width: 4, height: 4)
+                                    .offset(y: 5)
+                                    .opacity(!editingQuick && e == current ? 1 : 0)
+                            }
                             .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: editingQuick && editingSlot == i ? 2 : 0))
                     }
                     .buttonStyle(.plain)
@@ -162,7 +178,7 @@ struct EmojiPickerView: View {
                         Image(systemName: "plus")
                             .font(.system(size: 17, weight: .semibold))
                             .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.secondary.opacity(0.18)))
+                            .background(Circle().fill(Color.secondary.opacity(0.22)))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -175,12 +191,12 @@ struct EmojiPickerView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
+        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 11)
     }
 
     private func slotBackground(_ i: Int, _ e: String) -> Color {
         if editingQuick { return editingSlot == i ? Color.accentColor.opacity(0.15) : .clear }
-        return e == current ? Color.accentColor.opacity(0.2) : .clear
+        return .clear
     }
 
     private var searchField: some View {
@@ -224,7 +240,7 @@ struct EmojiPickerView: View {
             }
             .padding(.bottom, 6)
         } header: {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -17,18 +17,18 @@ struct SidebarView: View {
             if let label = app.connectionLabel {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    if !compact { Text(label).font(.caption).foregroundStyle(.secondary) }
+                    if !compact { Text(LocalizedStringKey(label)).font(.caption).foregroundStyle(.secondary) }
                 }
                 .padding(.bottom, 6)
-                .help(label)
+                .help(LocalizedStringKey(label))
             }
 
             list
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < SidebarSnap.fullWidth - 40 } action: { narrow in
             compact = narrow
-            // the search field is hidden then, so a leftover filter couldn't be cleared
-            if narrow { app.search = "" }
+            // the search field and tabs are hidden then, so a leftover filter couldn't be cleared
+            if narrow { app.search = ""; app.unreadOnly = false; app.showRequests = false }
         }
         .background(searchShortcut)
     }
@@ -43,11 +43,15 @@ struct SidebarView: View {
             }
             Spacer(minLength: 0)
         }
+        // the chips keep their size; without this their total width became the sidebar's minimum,
+        // so it could no longer be dragged down to the avatar-only list
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
         .padding(.horizontal, 18)
         .padding(.bottom, 8)
     }
 
-    private func tab(_ title: String, count: Int = 0, on: Bool, action: @escaping () -> Void) -> some View {
+    private func tab(_ title: LocalizedStringKey, count: Int = 0, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Text(title)
@@ -266,7 +270,7 @@ struct SearchResultRow: View {
                     Spacer(minLength: 4)
                     Text(TimeFormat.short(m.date)).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize()
                 }
-                Text((m.fromMe ? "Ty: " : (room?.isDm == false ? m.senderName.split(separator: " ").first.map { "\($0): " } ?? "" : "")) + m.body)
+                Text((m.fromMe ? String(localized: "Ty: ") : (room?.isDm == false ? m.senderName.split(separator: " ").first.map { "\($0): " } ?? "" : "")) + m.body)
                     .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(2)
             }
         }

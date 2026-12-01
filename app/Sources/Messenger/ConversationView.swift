@@ -36,7 +36,9 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            // above the message list: photos near the top of the list reach up under the header, and as a later
+            // sibling the list would otherwise take the header's clicks (the info button stopped responding)
+            header.zIndex(1)
             // a hard line looks off over a wallpaper; the header colour already separates it
             if !theme.hasBackground { Divider() }
             if searching { searchBar; Divider() }
@@ -372,7 +374,8 @@ struct ConversationView: View {
     }
 
     private func sameGroup(_ a: Message, _ b: Message) -> Bool {
-        a.sender == b.sender && abs(a.ts - b.ts) < 5 * 60 * 1000 && !a.deleted == !b.deleted
+        // an unsent message stays in its sender's run, 2 pt from its neighbours, like in the phone app
+        a.sender == b.sender && abs(a.ts - b.ts) < 5 * 60 * 1000
     }
 
     private func layout(_ i: Int) -> MessageLayout {
@@ -440,7 +443,7 @@ struct ImageViewer: View {
         }
     }
 
-    private func iconButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ icon: String, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .semibold))
@@ -618,6 +621,9 @@ struct ThemeImage: View {
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
                     .frame(width: geo.size.width, height: geo.size.height)
+                    // some theme art has a dark line about 0.8% wide down each side, which a wide window
+                    // stretches into visible bars; cropping a hair off every edge hides it
+                    .scaleEffect(contentMode == .fill ? 1.025 : 1)
                     .clipped()
             }
         }

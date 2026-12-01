@@ -125,11 +125,11 @@ struct ForwardSheet: View {
     private var previewText: String {
         if !message.body.isEmpty && message.media == nil { return message.body }
         switch message.kind {
-        case "image": return "📷 Zdjęcie"
-        case "video": return "🎬 Film"
-        case "audio": return "🎤 Wiadomość głosowa"
-        case "sticker": return "Naklejka"
-        default: return message.media?.name ?? (message.body.isEmpty ? "Załącznik" : message.body)
+        case "image": return String(localized: "📷 Zdjęcie")
+        case "video": return String(localized: "🎬 Film")
+        case "audio": return String(localized: "🎤 Wiadomość głosowa")
+        case "sticker": return String(localized: "Naklejka")
+        default: return message.media?.name ?? (message.body.isEmpty ? String(localized: "Załącznik") : message.body)
         }
     }
 
@@ -319,7 +319,7 @@ struct NewChatSheet: View {
 /// The rounded search field used in the sheets, matching the one above the chat list.
 struct SearchCapsule: View {
     @Binding var text: String
-    let prompt: String
+    let prompt: LocalizedStringKey
     @FocusState private var focused: Bool
 
     var body: some View {

@@ -234,7 +234,7 @@ final class AppModel {
         case "pin":
             phase = .pin
         default:
-            loginError = "Nieoczekiwana odpowiedź logowania"
+            loginError = String(localized: "Nieoczekiwana odpowiedź logowania")
         }
     }
 

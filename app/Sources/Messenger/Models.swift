@@ -23,17 +23,17 @@ struct Room: Codable, Identifiable, Hashable {
     var isRequest: Bool { request == true }
     var isUnread: Bool { unread > 0 || markedUnread }
     var isMuted: Bool { mutedUntil > Int64(Date().timeIntervalSince1970 * 1000) }
-    var displayName: String { name.isEmpty ? "Rozmowa" : name }
+    var displayName: String { name.isEmpty ? String(localized: "Rozmowa") : name }
     var lastDate: Date { Date(timeIntervalSince1970: TimeInterval(lastTs) / 1000) }
 
     var previewLine: String {
         if lastPreview.isEmpty { return "" }
-        if lastFromMe { return "Ty: \(lastPreview)" }
+        if lastFromMe { return String(localized: "Ty: \(loc(lastPreview))") }
         if !isDm, !lastSender.isEmpty {
             let first = lastSender.split(separator: " ").first.map(String.init) ?? lastSender
-            return "\(first): \(lastPreview)"
+            return "\(first): \(loc(lastPreview))"
         }
-        return lastPreview
+        return loc(lastPreview)
     }
 }
 

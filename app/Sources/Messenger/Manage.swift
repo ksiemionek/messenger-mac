@@ -7,22 +7,27 @@ import UniformTypeIdentifiers
 
 /// Asks before something that can't be undone. Returns true when the user confirmed.
 @MainActor
-func confirmDestructive(_ title: String, _ message: String, button: String) -> Bool {
+func confirmDestructive(_ title: String.LocalizationValue, _ message: String.LocalizationValue,
+                        button: String.LocalizationValue) -> Bool {
     let alert = NSAlert()
-    alert.messageText = title
-    alert.informativeText = message
+    alert.messageText = String(localized: title)
+    alert.informativeText = String(localized: message)
     alert.alertStyle = .warning
-    let ok = alert.addButton(withTitle: button)
+    let ok = alert.addButton(withTitle: String(localized: button))
     ok.hasDestructiveAction = true
-    alert.addButton(withTitle: "Anuluj").keyEquivalent = "\u{1b}"
+    alert.addButton(withTitle: String(localized: "Anuluj")).keyEquivalent = "\u{1b}"
     return alert.runModal() == .alertFirstButtonReturn
 }
 
+/// Looks up the translation of text that isn't a literal in the code, e.g. a message from the engine.
+func loc(_ s: String) -> String { Bundle.main.localizedString(forKey: s, value: s, table: nil) }
+
 @MainActor
-func showError(_ title: String, _ error: Error) {
+func showError(_ title: String.LocalizationValue, _ error: Error) {
     let alert = NSAlert()
-    alert.messageText = title
-    alert.informativeText = error.localizedDescription
+    alert.messageText = String(localized: title)
+    // the engine's own messages are Polish; translated when the app runs in another language
+    alert.informativeText = loc(error.localizedDescription)
     alert.runModal()
 }
 
@@ -88,7 +93,7 @@ extension AppModel {
 
 extension ConversationModel {
     /// Runs a management call, then refreshes what it may have changed.
-    func manage(_ sub: String, _ body: [String: Any] = [:], failure: String) async -> Bool {
+    func manage(_ sub: String, _ body: [String: Any] = [:], failure: String.LocalizationValue) async -> Bool {
         do {
             try await Engine.shared.post(path + sub, body, timeout: 60)
             await loadSettings()
@@ -121,7 +126,7 @@ extension ConversationModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
-        panel.message = "Wybierz nowe zdjęcie grupy"
+        panel.message = String(localized: "Wybierz nowe zdjęcie grupy")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {

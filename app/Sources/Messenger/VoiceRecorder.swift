@@ -35,12 +35,12 @@ final class VoiceRecorder {
         default: granted = false
         }
         guard granted else {
-            error = "Brak dostępu do mikrofonu. Włącz go w Ustawieniach systemowych → Prywatność i ochrona → Mikrofon."
+            error = String(localized: "Brak dostępu do mikrofonu. Włącz go w Ustawieniach systemowych → Prywatność i ochrona → Mikrofon.")
             return
         }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("messenger-voice", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("Wiadomość głosowa \(UUID().uuidString.prefix(6)).m4a")
+        let url = dir.appendingPathComponent(String(localized: "Wiadomość głosowa \(String(UUID().uuidString.prefix(6))).m4a"))
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 44_100,
@@ -50,7 +50,7 @@ final class VoiceRecorder {
         do {
             let r = try AVAudioRecorder(url: url, settings: settings)
             r.isMeteringEnabled = true
-            guard r.record() else { error = "Nie udało się rozpocząć nagrywania."; return }
+            guard r.record() else { error = String(localized: "Nie udało się rozpocząć nagrywania."); return }
             recorder = r
         } catch {
             self.error = error.localizedDescription

@@ -26,7 +26,8 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !conv.pending.isEmpty { pendingStrip }
-            if let reply = conv.replyTo { banner(title: "Odpowiadasz: \(reply.fromMe ? "sobie" : reply.senderName)", text: reply.body.isEmpty ? "Załącznik" : reply.body) { conv.replyTo = nil } }
+            if let reply = conv.replyTo { banner(title: reply.fromMe ? "Odpowiadasz sobie" : "Odpowiadasz: \(reply.senderName)",
+                                                                  text: reply.body.isEmpty ? String(localized: "Załącznik") : reply.body) { conv.replyTo = nil } }
             if let edit = conv.editing { banner(title: "Edytujesz wiadomość", text: edit.body) { conv.editing = nil; conv.draft = "" } }
             if let err = recorder.error ?? conv.sendError {
                 HStack {
@@ -208,7 +209,7 @@ struct ComposerView: View {
         .frame(height: h)
     }
 
-    private func glyphButton<L: View>(help: String, action: @escaping () -> Void, @ViewBuilder label: () -> L) -> some View {
+    private func glyphButton<L: View>(help: LocalizedStringKey, action: @escaping () -> Void, @ViewBuilder label: () -> L) -> some View {
         Button(action: action) {
             label().frame(width: 26, height: Self.fieldHeight).contentShape(Rectangle())
         }
@@ -217,7 +218,7 @@ struct ComposerView: View {
         .help(help)
     }
 
-    private func barButton(_ symbol: String, size: CGFloat, help: String, action: @escaping () -> Void) -> some View {
+    private func barButton(_ symbol: String, size: CGFloat, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: size)).frame(width: 26, height: Self.fieldHeight)
                 .contentShape(Rectangle())
@@ -338,11 +339,11 @@ struct ComposerView: View {
         }
     }
 
-    private func banner(title: String, text: String, close: @escaping () -> Void) -> some View {
+    private func banner(title: LocalizedStringKey, text: String, close: @escaping () -> Void) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.caption.bold())
-                Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.borderless)

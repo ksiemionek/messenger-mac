@@ -27,7 +27,7 @@ final class Engine {
     func start() async throws -> URL {
         if let baseURL { return baseURL }
         guard let path = enginePath, FileManager.default.isExecutableFile(atPath: path) else {
-            throw NSError(domain: "Engine", code: 1, userInfo: [NSLocalizedDescriptionKey: "Nie znaleziono silnika (messenger-engine)"])
+            throw NSError(domain: "Engine", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Nie znaleziono silnika (messenger-engine)")])
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
@@ -74,7 +74,7 @@ final class Engine {
         baseURL = nil
         if let c = readyContinuation {
             readyContinuation = nil
-            c.resume(throwing: NSError(domain: "Engine", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Silnik zakończył działanie (kod \(status))"]))
+            c.resume(throwing: NSError(domain: "Engine", code: Int(status), userInfo: [NSLocalizedDescriptionKey: String(localized: "Silnik zakończył działanie (kod \(status))")]))
         }
         NotificationCenter.default.post(name: .engineDied, object: nil)
     }
@@ -125,7 +125,7 @@ final class Engine {
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw NSError(domain: "Engine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg ?? "Błąd \(http.statusCode)"])
+            throw NSError(domain: "Engine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg.map(loc) ?? String(localized: "Błąd \(http.statusCode)")])
         }
         return try Engine.decoder.decode(T.self, from: data)
     }
@@ -162,7 +162,7 @@ final class Engine {
         let (respData, resp) = try await URLSession.shared.upload(for: req, from: body)
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             let msg = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any])?["error"] as? String
-            throw NSError(domain: "Engine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg ?? "Błąd wysyłania"])
+            throw NSError(domain: "Engine", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg.map(loc) ?? String(localized: "Błąd wysyłania")])
         }
     }
 

@@ -68,11 +68,11 @@ final class Camera: NSObject, AVCapturePhotoCaptureDelegate {
         default: granted = false
         }
         guard granted else {
-            error = "Brak dostępu do kamery. Włącz go w Ustawieniach systemowych → Prywatność i ochrona → Kamera."
+            error = String(localized: "Brak dostępu do kamery. Włącz go w Ustawieniach systemowych → Prywatność i ochrona → Kamera.")
             return
         }
         guard let device = AVCaptureDevice.default(for: .video), let input = try? AVCaptureDeviceInput(device: device) else {
-            error = "Nie znaleziono kamery."
+            error = String(localized: "Nie znaleziono kamery.")
             return
         }
         session.beginConfiguration()
@@ -97,7 +97,7 @@ final class Camera: NSObject, AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = photo.fileDataRepresentation()
         Task { @MainActor in
-            guard let data, let image = NSImage(data: data) else { self.error = "Nie udało się zrobić zdjęcia."; return }
+            guard let data, let image = NSImage(data: data) else { self.error = String(localized: "Nie udało się zrobić zdjęcia."); return }
             self.photoData = data
             self.shot = image
         }
@@ -108,8 +108,8 @@ final class Camera: NSObject, AVCapturePhotoCaptureDelegate {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("messenger-camera", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd 'o' HH.mm.ss"
-        let url = dir.appendingPathComponent("Zdjęcie \(f.string(from: Date())).jpg")
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let url = dir.appendingPathComponent(String(localized: "Zdjęcie \(f.string(from: Date())).jpg"))
         return (try? data.write(to: url)) != nil ? url : nil
     }
 }

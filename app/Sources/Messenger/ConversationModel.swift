@@ -270,7 +270,7 @@ final class ConversationModel {
 
     func mentionName(_ m: Member) -> String {
         let n = nickname(m.userId) ?? m.name
-        return n.isEmpty ? "Użytkownik" : n
+        return n.isEmpty ? String(localized: "Użytkownik") : n
     }
 
     func pickMention(_ m: Member) {

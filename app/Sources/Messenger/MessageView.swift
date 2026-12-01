@@ -125,7 +125,7 @@ struct MessageRow: View, Equatable {
     private var bubbleBody: some View {
         VStack(alignment: side, spacing: 2) {
             if showTime {
-                Text(msg.edited ? "Wiadomość edytowana · \(TimeFormat.separator(msg.date))" : TimeFormat.separator(msg.date))
+                Text(msg.edited ? String(localized: "Wiadomość edytowana · \(TimeFormat.separator(msg.date))") : TimeFormat.separator(msg.date))
                     .font(.caption)
                     .foregroundStyle(metaColor)
                     .frame(maxWidth: .infinity)
@@ -341,7 +341,7 @@ struct MessageRow: View, Equatable {
             .padding(.horizontal, 6)
             Button { onJump(r.eventId) } label: {
                 MaxWidth(max: 420) {
-                    Text(r.preview)
+                    Text(loc(r.preview))
                         .font(.system(size: 14.5 * textScale))
                         .lineLimit(3)
                         .foregroundStyle(theme.quoteText(scheme))
@@ -360,10 +360,10 @@ struct MessageRow: View, Equatable {
 
     private func replyLabel(_ r: ReplyPreview) -> String {
         let me = msg.fromMe
-        if me && r.fromMe { return "Odpowiedziałeś sobie" }
-        if me { return "Odpowiedziałeś: \(r.senderName)" }
-        if r.fromMe { return "\(firstName) odpowiedział(a) Ci" }
-        return "\(firstName) odpowiedział(a): \(r.senderName)"
+        if me && r.fromMe { return String(localized: "Odpowiedziałeś sobie") }
+        if me { return String(localized: "Odpowiedziałeś: \(r.senderName)") }
+        if r.fromMe { return String(localized: "\(firstName) odpowiedział(a) Ci") }
+        return String(localized: "\(firstName) odpowiedział(a): \(r.senderName)")
     }
 
     @ViewBuilder private var reactionsBadge: some View {
@@ -468,7 +468,7 @@ struct MessageRow: View, Equatable {
                 if msg.fromMe { Spacer() }
                 if edited { Text("Edytowano").font(.caption2).foregroundStyle(metaColor) }
                 if failed {
-                    Label("Nie wysłano\(msg.error.map { ": \($0)" } ?? "")", systemImage: "exclamationmark.circle.fill")
+                    Label(msg.error.map { "Nie wysłano: \(loc($0))" } ?? "Nie wysłano", systemImage: "exclamationmark.circle.fill")
                         .font(.caption2).foregroundStyle(.red).lineLimit(1)
                 } else if layout.showStatus && layout.readers.isEmpty {
                     Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
@@ -564,7 +564,7 @@ struct FileBubble: View {
             HStack(spacing: 10) {
                 Image(systemName: "doc.fill").font(.system(size: 22))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(media.name ?? "Plik").font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+                    Text(media.name ?? String(localized: "Plik")).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
                     if let size = media.size, size > 0 {
                         Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)).font(.caption)
                             .opacity(0.8)
@@ -661,7 +661,7 @@ struct FailedMediaView: View {
             // on success the engine replaces the message and the timeline reloads it
             _ = try await Engine.shared.post(conv.path + "/refetch", ["event_id": msg.eventId], timeout: 90)
         } catch {
-            self.error = "Messenger nie oddał tego załącznika (\(error.localizedDescription)). Na telefonie powinien być widoczny."
+            self.error = String(localized: "Messenger nie oddał tego załącznika (\(error.localizedDescription)). Na telefonie powinien być widoczny.")
         }
     }
 }

@@ -43,6 +43,8 @@ if [ ! -f "$OUT/icon.icns" ] || [ "$ROOT/assets/icon.svg" -nt "$OUT/icon.icns" ]
 fi
 cp "$OUT/icon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/app/Resources/emoji.txt" "$APP/Contents/Resources/emoji.txt"
+# interface translations (Polish is the source language; English in en.lproj)
+cp -R "$ROOT"/app/Resources/*.lproj "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,6 +66,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key><string>Mikrofon jest potrzebny do nagrywania wiadomości głosowych.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>CFBundleDevelopmentRegion</key><string>pl</string>
+  <key>CFBundleLocalizations</key><array><string>pl</string><string>en</string></array>
 </dict>
 </plist>
 PLIST

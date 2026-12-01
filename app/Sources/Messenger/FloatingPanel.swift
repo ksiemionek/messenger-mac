@@ -55,6 +55,8 @@ private struct FloatingPanelAnchor<Content: View>: NSViewRepresentable {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.contentView = host
+        // follow the app's Appearance setting (set on the window), not the system's
+        panel.appearance = parent.effectiveAppearance
         self.host = host
         self.panel = panel
         place()

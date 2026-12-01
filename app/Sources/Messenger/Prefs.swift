@@ -173,7 +173,7 @@ struct ChatTheme: Identifiable, Hashable {
     }
 
     /// Messenger's current default look (blue → purple).
-    static let messenger = ChatTheme(id: "", name: "Domyślny", colors: [hex(0x8A45FF), hex(0x0084FF)])
+    static let messenger = ChatTheme(id: "", name: String(localized: "Domyślny"), colors: [hex(0x8A45FF), hex(0x0084FF)])
 
     init(id: String, name: String, colors: [Color]) {
         self.id = id
@@ -206,7 +206,7 @@ struct ChatTheme: Identifiable, Hashable {
     static func from(_ s: RoomSettings?, scheme: ColorScheme) -> ChatTheme {
         guard let s, !s.themeFbid.isEmpty else { return .messenger }
         if let t = s.theme { return ChatTheme(t, scheme: scheme) }
-        if let c = hex(s.bubbleColor) { return ChatTheme(id: s.themeFbid, name: "Motyw", colors: [c]) }
+        if let c = hex(s.bubbleColor) { return ChatTheme(id: s.themeFbid, name: String(localized: "Motyw"), colors: [c]) }
         return .messenger
     }
 }
@@ -229,10 +229,21 @@ private struct GeneralSettings: View {
     @AppStorage(PrefKey.textScale) private var textScale = 1.0
     @AppStorage(PrefKey.emoticons) private var emoticons = true
     @AppStorage(PrefKey.autoUpdateCheck) private var autoUpdate = true
+    @State private var language = AppLanguage.current
     @Environment(AppModel.self) private var app
 
     var body: some View {
         Form {
+            Picker("Język", selection: $language) {
+                Text("Systemowy").tag("system")
+                // each language under its own name, whatever the app is showing now
+                Text(verbatim: "Polski").tag("pl")
+                Text(verbatim: "English").tag("en")
+            }
+            .onChange(of: language) { _, l in
+                AppLanguage.set(l)
+                AppLanguage.askToRelaunch()
+            }
             Toggle("Sprawdzaj aktualizacje automatycznie", isOn: $autoUpdate)
             Picker("Wygląd", selection: $appearance) {
                 Text("Systemowy").tag("system")
@@ -319,5 +330,41 @@ struct QuickReactionsEditor: View {
             Spacer()
             Button("Przywróć domyślne") { raw = Prefs.defaultQuickReactions.joined(separator: "|") }
         }
+    }
+}
+
+/// The interface language: the system's choice, or Polish or English picked in Settings. macOS picks a
+/// bundle's language when the app starts, so a change applies after a relaunch.
+enum AppLanguage {
+    private static let key = "AppleLanguages"
+
+    /// "system", "pl" or "en"
+    static var current: String {
+        let own = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[key] as? [String]
+        guard let first = own?.first else { return "system" }
+        return first.hasPrefix("en") ? "en" : "pl"
+    }
+
+    static func set(_ language: String) {
+        if language == "system" {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set([language], forKey: key)
+        }
+    }
+
+    @MainActor static func askToRelaunch() {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Język zmieni się po ponownym uruchomieniu aplikacji.")
+        alert.addButton(withTitle: String(localized: "Uruchom ponownie"))
+        alert.addButton(withTitle: String(localized: "Później"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        // a shell outlives this process and opens the app again once it has quit
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$0\"",
+                       Bundle.main.bundlePath]
+        try? p.run()
+        NSApp.terminate(nil)
     }
 }

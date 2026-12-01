@@ -76,10 +76,10 @@ struct MessengerApp: App {
 
     @MainActor private func confirmLogout() {
         let alert = NSAlert()
-        alert.messageText = "Wylogować się z Messengera?"
-        alert.informativeText = "Sesja zostanie zamknięta. Żeby znów korzystać z aplikacji, trzeba będzie zalogować się ponownie."
-        alert.addButton(withTitle: "Wyloguj")
-        alert.addButton(withTitle: "Anuluj")
+        alert.messageText = String(localized: "Wylogować się z Messengera?")
+        alert.informativeText = String(localized: "Sesja zostanie zamknięta. Żeby znów korzystać z aplikacji, trzeba będzie zalogować się ponownie.")
+        alert.addButton(withTitle: String(localized: "Wyloguj"))
+        alert.addButton(withTitle: String(localized: "Anuluj"))
         alert.buttons.first?.hasDestructiveAction = true
         if alert.runModal() == .alertFirstButtonReturn { Task { await app.logout() } }
     }
@@ -91,14 +91,14 @@ struct MessengerApp: App {
             let newer = await updater.check()
             let alert = NSAlert()
             if newer, let r = updater.available {
-                alert.messageText = "Dostępna jest wersja \(r.version)"
-                alert.informativeText = "Masz wersję \(updater.current). Aplikacja pobierze nową wersję, podmieni się i uruchomi ponownie."
-                alert.addButton(withTitle: "Zainstaluj")
-                alert.addButton(withTitle: "Później")
+                alert.messageText = String(localized: "Dostępna jest wersja \(r.version)")
+                alert.informativeText = String(localized: "Masz wersję \(updater.current). Aplikacja pobierze nową wersję, podmieni się i uruchomi ponownie.")
+                alert.addButton(withTitle: String(localized: "Zainstaluj"))
+                alert.addButton(withTitle: String(localized: "Później"))
                 if alert.runModal() == .alertFirstButtonReturn { updater.install() }
             } else {
-                alert.messageText = "Masz najnowszą wersję"
-                alert.informativeText = "Messenger \(updater.current) to najnowsze wydanie."
+                alert.messageText = String(localized: "Masz najnowszą wersję")
+                alert.informativeText = String(localized: "Messenger \(updater.current) to najnowsze wydanie.")
                 alert.runModal()
             }
         }
@@ -248,7 +248,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
             content.title = roomName
             content.subtitle = sender
         }
-        content.body = d.bool(forKey: PrefKey.notifPreview) ? preview : "Nowa wiadomość"
+        content.body = d.bool(forKey: PrefKey.notifPreview) ? loc(preview) : String(localized: "Nowa wiadomość")
         content.sound = d.bool(forKey: PrefKey.notifSound) ? .default : nil
         content.threadIdentifier = roomID
         content.userInfo = ["room_id": roomID]

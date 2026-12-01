@@ -11,7 +11,7 @@ struct ComposerPicker: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Tab.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -60,7 +60,7 @@ enum Giphy {
         }
         let (data, resp) = try await URLSession.shared.data(from: c.url!)
         if let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
-            throw NSError(domain: "Giphy", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "GIPHY nie przyjął klucza API. Sprawdź go w Ustawieniach."])
+            throw NSError(domain: "Giphy", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: String(localized: "GIPHY nie przyjął klucza API. Sprawdź go w Ustawieniach.")])
         }
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let items = obj?["data"] as? [[String: Any]] ?? []

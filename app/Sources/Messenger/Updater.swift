@@ -120,7 +120,7 @@ final class Updater {
         p.waitUntilExit()
         if p.terminationStatus != 0 {
             throw NSError(domain: "Updater", code: Int(p.terminationStatus),
-                          userInfo: [NSLocalizedDescriptionKey: "Nie udało się zainstalować aktualizacji (\(URL(fileURLWithPath: tool).lastPathComponent))."])
+                          userInfo: [NSLocalizedDescriptionKey: String(localized: "Nie udało się zainstalować aktualizacji (\(URL(fileURLWithPath: tool).lastPathComponent)).")])
         }
     }
 
@@ -129,7 +129,7 @@ final class Updater {
         let target = Bundle.main.bundleURL
         let parent = target.deletingLastPathComponent()
         guard FileManager.default.isWritableFile(atPath: parent.path) else {
-            throw NSError(domain: "Updater", code: 1, userInfo: [NSLocalizedDescriptionKey: "Brak uprawnień do zapisu w \(parent.path)."])
+            throw NSError(domain: "Updater", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "Brak uprawnień do zapisu w \(parent.path).")])
         }
         let script = """
         while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done

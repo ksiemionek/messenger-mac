@@ -276,7 +276,7 @@ enum TimeFormat {
         let cal = Calendar.current
         let time = date.formatted(date: .omitted, time: .shortened)
         if cal.isDateInToday(date) { return time }
-        if cal.isDateInYesterday(date) { return "Wczoraj, \(time)" }
+        if cal.isDateInYesterday(date) { return String(localized: "Wczoraj, \(time)") }
         if let days = cal.dateComponents([.day], from: date, to: .now).day, days < 7 {
             return date.formatted(.dateTime.weekday(.wide)) + ", " + time
         }

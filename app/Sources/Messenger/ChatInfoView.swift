@@ -96,9 +96,11 @@ struct ChatInfoView: View {
                     }
                 }
                 card("Prywatność i wsparcie") { privacyRows }
-                Spacer(minLength: 12)
             }
+            // the last card ends as far from the bottom as the cards are from the sides
             .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+            .thinScrollBar(lane: 12)
         }
     }
 
@@ -190,7 +192,7 @@ struct ChatInfoView: View {
                     ForEach(sortedMembers.prefix(12)) { m in
                         VStack(spacing: 5) {
                             Avatar(path: m.avatar, name: m.name, size: 44)
-                            Text(m.isMe ? "Ty" : firstName(conv.displayName(m.userId, fallback: m.name)))
+                            Text(m.isMe ? String(localized: "Ty") : firstName(conv.displayName(m.userId, fallback: m.name)))
                                 .font(.caption2).lineLimit(1)
                         }
                         .frame(width: 52)
@@ -283,11 +285,11 @@ struct ChatInfoView: View {
 
     private var disappearText: String {
         let s = settings?.disappearSeconds ?? 0
-        guard s > 0 else { return "Wył." }
-        if s < 3600 { return "\(s / 60) min" }
-        if s < 86400 { return "\(s / 3600) godz." }
+        guard s > 0 else { return String(localized: "Wył.") }
+        if s < 3600 { return String(localized: "\(s / 60) min") }
+        if s < 86400 { return String(localized: "\(s / 3600) godz.") }
         let d = s / 86400
-        return d == 1 ? "1 dzień" : "\(d) dni"
+        return d == 1 ? String(localized: "1 dzień") : String(localized: "\(d) dni")
     }
 
     private func createGroup() {
@@ -321,6 +323,7 @@ struct ChatInfoView: View {
                 }
             }
             .padding(8)
+            .thinScrollBar(lane: 12)
         }
     }
 
@@ -337,6 +340,7 @@ struct ChatInfoView: View {
                 }
             }
             .padding(8)
+            .thinScrollBar(lane: 12)
         }
     }
 
@@ -345,7 +349,7 @@ struct ChatInfoView: View {
         return HStack(spacing: 10) {
             Avatar(path: m.avatar, name: m.name, size: 36)
             VStack(alignment: .leading, spacing: 1) {
-                Text(m.isMe ? "Ty" : name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                Text(m.isMe ? String(localized: "Ty") : name).font(.system(size: 14, weight: .medium)).lineLimit(1)
                 let sub = [conv.nickname(m.userId) != nil && !m.isMe ? m.name : nil, m.isAdmin ? "Administrator" : nil].compactMap { $0 }
                 if !sub.isEmpty {
                     Text(sub.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -388,7 +392,7 @@ struct ChatInfoView: View {
             .frame(width: 26, height: 26)
     }
 
-    private func rowLabel(leading: AnyView, _ title: String) -> some View {
+    private func rowLabel(leading: AnyView, _ title: LocalizedStringKey) -> some View {
         HStack(spacing: 12) {
             leading
             Text(title).font(.system(size: 14)).lineLimit(2)
@@ -397,21 +401,21 @@ struct ChatInfoView: View {
         .contentShape(Rectangle())
     }
 
-    private func row(icon name: String, _ title: String, action: @escaping () -> Void) -> some View {
+    private func row(icon name: String, _ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         row(leading: AnyView(icon(name)), title, action: action)
     }
 
-    private func row(leading: AnyView, _ title: String, action: @escaping () -> Void) -> some View {
+    private func row(leading: AnyView, _ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) { rowLabel(leading: leading, title) }
             .buttonStyle(RowButtonStyle())
     }
 
-    private func destructiveRow(icon name: String, _ title: String, action: @escaping () -> Void) -> some View {
+    private func destructiveRow(icon name: String, _ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         row(icon: name, title, action: action).foregroundStyle(.red)
     }
 
     /// A titled group of rows on a soft rounded background, like the phone app's.
-    private func card<Content: View>(_ title: String, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(_ title: LocalizedStringKey, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
@@ -425,7 +429,7 @@ struct ChatInfoView: View {
         }
     }
 
-    private func circleButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+    private func circleButton(_ icon: String, _ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 5) {
                 Image(systemName: icon)
@@ -439,7 +443,7 @@ struct ChatInfoView: View {
         .buttonStyle(.plain)
     }
 
-    private func subpage<Content: View>(_ title: String, back: Page = .main, @ViewBuilder content: () -> Content) -> some View {
+    private func subpage<Content: View>(_ title: LocalizedStringKey, back: Page = .main, @ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button { page = back } label: {
@@ -558,7 +562,7 @@ struct ThemePickerPage: View {
                             VStack(spacing: 6) {
                                 ThemeIcon(theme: ct, iconURL: t.iconUrl, size: 44)
                                     .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0), lineWidth: 2.5).padding(-5))
-                                Text(t.name).font(.caption).lineLimit(1)
+                                Text(loc(t.name)).font(.caption).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                             .contentShape(Rectangle())
@@ -571,6 +575,7 @@ struct ThemePickerPage: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(14)
+            .thinScrollBar(lane: 12)
         }
     }
 
@@ -639,8 +644,8 @@ struct NicknamesPage: View {
                                 .buttonStyle(.plain).foregroundStyle(Color.mxBlue)
                         } else {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(nick ?? (me ? "Ty" : m.name)).font(.system(size: 14, weight: .medium))
-                                Text(nick != nil ? (me ? "Ty" : m.name) : "Ustaw nick").font(.caption).foregroundStyle(.secondary)
+                                Text(nick ?? (me ? String(localized: "Ty") : m.name)).font(.system(size: 14, weight: .medium))
+                                Text(nick != nil ? (me ? String(localized: "Ty") : m.name) : String(localized: "Ustaw nick")).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName: "pencil").foregroundStyle(.secondary)
@@ -660,6 +665,7 @@ struct NicknamesPage: View {
                     .padding(10)
             }
             .padding(6)
+            .thinScrollBar(lane: 12)
         }
         .onExitCommand { editing = nil }
     }
@@ -708,6 +714,7 @@ struct MediaPage: View {
                         .padding(6)
                     }
                     footer
+                        .thinScrollBar(lane: 12)
                 }
             }
         }
@@ -718,27 +725,29 @@ struct MediaPage: View {
         }
     }
 
-    private var noun: String { kind == "media" ? "zdjęć i filmów" : "plików" }
 
     private var searchedUntil: String? {
         guard oldestTS > 0 else { return nil }
         let d = Date(timeIntervalSince1970: TimeInterval(oldestTS) / 1000)
         let f = DateFormatter()
-        f.locale = Locale(identifier: "pl_PL")
-        f.dateFormat = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? "d MMMM" : "d MMMM yyyy"
+        // a template, so the day and month come out in the app's language ("1 grudnia", "December 1")
+        f.setLocalizedDateFormatFromTemplate(Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? "dMMMM" : "dMMMMyyyy")
         return f.string(from: d)
     }
 
     @ViewBuilder private var footer: some View {
         VStack(spacing: 8) {
             if reachedStart {
-                Text(items.isEmpty ? "Brak \(noun) w tym czacie" : "To już wszystko")
+                Text(!items.isEmpty ? "To już wszystko"
+                     : kind == "media" ? "Brak zdjęć i filmów w tym czacie" : "Brak plików w tym czacie")
                     .font(.caption).foregroundStyle(.secondary)
             } else if loading {
                 ProgressView().controlSize(.small)
                 Text("Wczytywanie starszych…").font(.caption).foregroundStyle(.secondary)
             } else if paused {
-                Text(items.isEmpty ? "Nie znaleziono \(noun)" : "Nie znaleziono więcej \(noun)")
+                Text(kind == "media"
+                     ? (items.isEmpty ? "Nie znaleziono zdjęć i filmów" : "Nie znaleziono więcej zdjęć i filmów")
+                     : (items.isEmpty ? "Nie znaleziono plików" : "Nie znaleziono więcej plików"))
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Szukaj dalej") { paused = false; Task { await loadMore() } }
                     .controlSize(.small)
@@ -818,7 +827,7 @@ struct MediaPage: View {
                     .frame(width: 36, height: 36)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.14)))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(media.name ?? (m.body.isEmpty ? "Plik" : m.body)).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Text(media.name ?? (m.body.isEmpty ? String(localized: "Plik") : m.body)).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     Text(subtitle(m)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
