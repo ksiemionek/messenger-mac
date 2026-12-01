@@ -180,12 +180,13 @@ struct MessageRow: View, Equatable {
     private var bubbleBody: some View {
         VStack(alignment: side, spacing: 2) {
             if showTime {
-                Text(msg.edited ? String(localized: "Wiadomość edytowana · \(TimeFormat.separator(msg.date))") : TimeFormat.separator(msg.date))
-                    .font(.caption)
-                    .foregroundStyle(metaColor)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 10).padding(.bottom, 4)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                FadeIn {
+                    Text(msg.edited ? String(localized: "Wiadomość edytowana · \(TimeFormat.separator(msg.date))") : TimeFormat.separator(msg.date))
+                        .font(.caption)
+                        .foregroundStyle(metaColor)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10).padding(.bottom, 4)
             }
             if layout.showName && !msg.fromMe {
                 Text(conv.displayName(msg.sender, fallback: msg.senderName))
@@ -558,13 +559,17 @@ struct MessageRow: View, Equatable {
         if edited || failed || layout.showStatus || !layout.readers.isEmpty {
             HStack(spacing: 4) {
                 if msg.fromMe { Spacer() }
-                if edited { Text("Edytowano").font(.caption2).foregroundStyle(metaColor) }
-                if failed {
-                    Label(msg.error.map { "Nie wysłano: \(loc($0))" } ?? "Nie wysłano", systemImage: "exclamationmark.circle.fill")
-                        .font(.caption2).foregroundStyle(.red).lineLimit(1)
-                } else if layout.showStatus && layout.readers.isEmpty {
-                    Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
+                // like the phone app: the words line up with the bubble's text, not its rounded edge
+                HStack(spacing: 4) {
+                    if edited { Text("Edytowano").font(.caption2).foregroundStyle(metaColor) }
+                    if failed {
+                        Label(msg.error.map { "Nie wysłano: \(loc($0))" } ?? "Nie wysłano", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption2).foregroundStyle(.red).lineLimit(1)
+                    } else if layout.showStatus && layout.readers.isEmpty {
+                        Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
+                    }
                 }
+                .padding(msg.fromMe ? .trailing : .leading, msg.fromMe && !layout.readers.isEmpty ? 0 : 12)
                 // read receipts always sit at the right edge, like in Messenger, whoever sent the message
                 if !msg.fromMe { Spacer() }
                 ForEach(layout.readers.prefix(5), id: \.userId) { r in
@@ -846,4 +851,15 @@ private enum ActionDots {
         }
         return img
     }()
+}
+
+/// Fades its content in when it appears, without animating anything around it.
+struct FadeIn<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var shown = false
+    var body: some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .onAppear { withAnimation(.easeOut(duration: 0.16)) { shown = true } }
+    }
 }

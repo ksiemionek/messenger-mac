@@ -248,7 +248,11 @@ struct ConversationView: View {
                                    onJump: { target in jump(to: target, proxy: proxy) },
                                    showTime: timeShown == msg.eventId,
                                    onToggleTime: {
-                                       withAnimation(.easeOut(duration: 0.18)) {
+                                       // no animated height change: a lazy list anchored to the bottom
+                                       // re-lays out every row above it on each animation frame, which
+                                       // stutters; the row grows at once and the time fades in by itself
+                                       var tx = Transaction(); tx.disablesAnimations = true
+                                       withTransaction(tx) {
                                            timeShown = timeShown == msg.eventId ? nil : msg.eventId
                                        }
                                    },
@@ -507,13 +511,13 @@ struct ConversationView: View {
         let m = msgs[i]
         let first = i == 0 || needsSeparator(i) || !sameGroup(msgs[i - 1], m)
         let last = i == msgs.count - 1 || needsSeparator(i + 1) || !sameGroup(msgs[i + 1], m)
-        let isLastMine = m.fromMe && !msgs[(i + 1)...].contains { $0.fromMe }
         return MessageLayout(
             firstInGroup: first,
             lastInGroup: last,
             showName: isGroup && first,
             showAvatar: last,
-            showStatus: isLastMine && i == msgs.count - 1,
+            // only under the very last message, when it's mine
+            showStatus: m.fromMe && i == msgs.count - 1,
             readers: conv.readers(after: i)
         )
     }
