@@ -59,24 +59,44 @@ final class EmojiCatalog {
     }
 }
 
-private extension Color {
-    /// dark grey in dark mode, white in light mode
-    static let pickerFill = Color(nsColor: NSColor(name: nil) { a in
-        a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : .white
-    })
-}
-
 private extension View {
-    /// solid background like the phone app's reaction bar (and a little room for the panel's shadow)
-    /// when the picker floats on its own
-    @ViewBuilder func chrome<S: Shape>(_ on: Bool, _ shape: S) -> some View {
+    /// see-through blurred background (like the chat info panel), no border, when the picker floats
+    /// on its own; a little room is left for the panel's shadow
+    @ViewBuilder func chrome(_ on: Bool, cornerRadius: CGFloat) -> some View {
         if on {
-            self.background(shape.fill(Color.pickerFill))
-                .overlay(shape.stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .clipShape(shape).padding(1)
+            self.background(PanelBlur(cornerRadius: cornerRadius)).padding(1)
         } else {
             self
         }
+    }
+}
+
+/// A floating panel is its own window, so a SwiftUI material would have nothing to blur;
+/// this blurs what is behind the window (the chat), rounded with a mask.
+private struct PanelBlur: NSViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .popover
+        v.blendingMode = .behindWindow
+        v.state = .active
+        v.maskImage = mask
+        return v
+    }
+
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+
+    private var mask: NSImage {
+        let r = cornerRadius, side = r * 2 + 1
+        let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        img.resizingMode = .stretch
+        return img
     }
 }
 
@@ -85,7 +105,7 @@ struct EmojiPickerView: View {
     enum Mode { case reaction, insert }
     let mode: Mode
     var current: String? = nil
-    /// shown in a chrome-less panel, so it draws its own glass background
+    /// shown in a chrome-less panel, so it draws its own blurred background
     var floating = false
     let onPick: (String) -> Void
 
@@ -104,10 +124,10 @@ struct EmojiPickerView: View {
     var body: some View {
         if mode == .reaction && !expanded {
             quickRow.fixedSize()
-                .chrome(floating, RoundedRectangle(cornerRadius: 30, style: .continuous))
+                .chrome(floating, cornerRadius: 28)
         } else {
             fullPicker
-                .chrome(floating, RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .chrome(floating, cornerRadius: 22)
         }
     }
 
@@ -154,7 +174,8 @@ struct EmojiPickerView: View {
                             // my current reaction gets a small dot underneath, like in the phone app
                             .overlay(alignment: .bottom) {
                                 Circle().fill(Color.secondary).frame(width: 4, height: 4)
-                                    .offset(y: 5)
+                                    // inside the emoji's own box, so the bar stays even top and bottom
+                                    .offset(y: -1)
                                     .opacity(!editingQuick && e == current ? 1 : 0)
                             }
                             .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: editingQuick && editingSlot == i ? 2 : 0))
@@ -191,7 +212,8 @@ struct EmojiPickerView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 11)
+        // the + circle (36 pt in a 56 pt bar) sits 10 pt from the top, bottom and right edge alike
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
     private func slotBackground(_ i: Int, _ e: String) -> Color {

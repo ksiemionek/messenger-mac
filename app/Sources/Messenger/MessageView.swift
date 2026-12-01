@@ -296,6 +296,17 @@ struct MessageRow: View, Equatable {
         .buttonStyle(.plain)
     }
 
+    private static func sameSite(_ text: String, _ host: String, _ url: String) -> Bool {
+        func bare(_ s: String) -> String {
+            var t = s.lowercased()
+            for p in ["https://", "http://", "www."] where t.hasPrefix(p) { t.removeFirst(p.count) }
+            while t.hasSuffix("/") { t.removeLast() }
+            return t
+        }
+        let d = bare(text)
+        return d == bare(host) || d == bare(url)
+    }
+
     private func linkCard(_ link: LinkPreview) -> some View {
         Button {
             if let u = URL(string: link.url) { NSWorkspace.shared.open(u) }
@@ -306,8 +317,12 @@ struct MessageRow: View, Equatable {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     if let t = link.title, !t.isEmpty { Text(t).font(.callout.bold()).lineLimit(2) }
-                    if let d = link.description, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                    Text(URL(string: link.url)?.host ?? link.url).font(.caption2).foregroundStyle(.secondary)
+                    let host = URL(string: link.url)?.host ?? link.url
+                    // some sites give just their address as the description; it would show twice
+                    if let d = link.description?.trimmingCharacters(in: .whitespaces), !d.isEmpty, !Self.sameSite(d, host, link.url) {
+                        Text(d).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Text(host).font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(10)
             }
