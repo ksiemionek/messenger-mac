@@ -9,7 +9,17 @@
 Data (session, messages, media) lives in `~/Library/Application Support/local.messenger.native/`.
 The engine log is `engine.log` in the same folder.
 
-The app's interface is in Polish.
+The interface is in Polish or English (Settings → General → Language).
+
+## Screenshots
+
+The chats, people and photos below are made up, rendered by the app against a demo engine.
+
+![A one-to-one chat with a theme, photos, a voice message, a reply and reactions, in dark mode](docs/screenshots/chat-dark.png)
+
+![A group chat in light mode with the quick reaction bar open](docs/screenshots/group-light-reactions.png)
+
+![The chat info panel: media, actions, privacy and support](docs/screenshots/chat-info.png)
 
 ## Download
 
