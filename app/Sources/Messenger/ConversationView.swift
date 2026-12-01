@@ -51,6 +51,12 @@ struct ConversationView: View {
         }
         // the message list is re-laid out once, never per animation frame
         .padding(.trailing, infoInset ? infoWidth + 1 : 0)
+        // the theme carries on under the docked info panel, so it shows through the panel's material
+        .background(alignment: .trailing) {
+            if showInfo && infoInset {
+                ThemeBackground(theme: theme).frame(width: infoWidth + 1)
+            }
+        }
         .overlay(alignment: .trailing) {
             if showInfo {
                 HStack(spacing: 0) {
@@ -65,7 +71,8 @@ struct ConversationView: View {
                                  onSearch: openSearch)
                         .frame(width: infoWidth)
                         .frame(maxHeight: .infinity)
-                        .background(Color(nsColor: .windowBackgroundColor))
+                        // lightly see-through: the chat (or its theme) shows blurred behind the panel
+                        .background(.regularMaterial)
                 }
                 .shadow(color: .black.opacity(infoInset ? 0 : 0.18), radius: 8)
                 .transition(.move(edge: .trailing))
@@ -308,9 +315,16 @@ struct ConversationView: View {
                 .focused($searchFocused)
                 .onSubmit { step(1) }
                 .onExitCommand(perform: closeSearch)
+                if !searchText.isEmpty {
+                    Button { searchText = ""; searchFocused = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .glassBackground(in: Capsule())
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            // the same grey capsule as the chat list's search field, no glass
+            .background(Capsule().fill(Color.secondary.opacity(0.12)))
             if searchBusy {
                 ProgressView().controlSize(.small)
             } else if !searchText.trimmingCharacters(in: .whitespaces).isEmpty, searchText.count >= 2 {
@@ -324,6 +338,7 @@ struct ConversationView: View {
                 .disabled(searchIndex == 0 || searchResults.isEmpty)
                 .help("Nowsze")
             Button("Gotowe", action: closeSearch)
+                .foregroundStyle(theme.titleBarTint ?? theme.accent)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 16).padding(.vertical, 6)
