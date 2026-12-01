@@ -13,11 +13,11 @@ The interface is in Polish or English (Settings → General → Language).
 
 ## Screenshots
 
-The chats, people and photos below are made up, rendered by the app against a demo engine.
+The chats, people and photos below are made up, rendered by the app against a demo engine; the chat list is see-through to the desktop.
 
 ![A one-to-one chat with a theme, photos, a voice message, a reply and reactions, in dark mode](docs/screenshots/chat-dark.png)
 
-![A group chat in light mode with the quick reaction bar open](docs/screenshots/group-light-reactions.png)
+![A group chat with the quick reaction bar open](docs/screenshots/group-reactions.png)
 
 ![The chat info panel: media, actions, privacy and support](docs/screenshots/chat-info.png)
 
