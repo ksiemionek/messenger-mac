@@ -12,7 +12,8 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app ]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 # version from the latest tag (CI passes it explicitly), so local builds compare right against updates
-VERSION=${VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed "s/^v//")}
+# (a CI checkout of a branch has no tags, and git describe failing must not stop the build)
+VERSION=${VERSION:-$( (git describe --tags --abbrev=0 2>/dev/null || true) | sed "s/^v//")}
 VERSION=${VERSION:-1.0}
 
 echo "→ engine"
