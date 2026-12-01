@@ -415,13 +415,13 @@ struct MessageRow: View, Equatable {
             Button { onJump(r.eventId) } label: {
                 MaxWidth(max: 380) {
                     Text(loc(r.preview))
-                        // a size below the messages' 14.5, as on the phone; 10 pt above the text and 8 pt below
+                        // a size below the messages' 14.5, as on the phone; 9 pt above the text and 6 pt below
                         // it to the reply's edge (the user's pick of the drawn variants)
                         .font(.system(size: 13.5 * textScale))
                         .lineLimit(3)
                         .foregroundStyle(theme.quoteText(scheme))
                         .italic(r.deleted)
-                        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 8 + tuck)
+                        .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 6 + tuck)
                         .background(shape.fill(theme.quoteFill(scheme)))
                 }
             }
@@ -429,8 +429,9 @@ struct MessageRow: View, Equatable {
             .help("Pokaż oryginalną wiadomość")
         }
         .padding(.top, 4)
-        // the reply bubble below overlaps the quote's bottom
-        .padding(.bottom, -tuck)
+        // the reply bubble below overlaps the quote's bottom; the extra 3 cancels the stack's spacing
+        // between the quote and the reply, so the gap under the quote's text really is the padding above
+        .padding(.bottom, -(tuck + 3))
     }
 
     private func replyLabel(_ r: ReplyPreview) -> String {

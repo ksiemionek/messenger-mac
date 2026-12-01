@@ -10,6 +10,9 @@ struct ConversationView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var dropTargeted = false
     @State private var atBottom = true
+    /// the scroll-to-bottom button; follows atBottom only after a short wait, so it doesn't flash while
+    /// a new message pushes the bottom out of view for the moment it takes the list to scroll after it
+    @State private var showJump = false
     @State private var showInfo = false
     /// whether the chat is narrowed to make room for the info panel
     @State private var infoInset = false
@@ -285,8 +288,13 @@ struct ConversationView: View {
             .onChange(of: app.typingNames(in: room.roomId).isEmpty) {
                 if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
             }
+            .task(id: atBottom) {
+                if atBottom { showJump = false; return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                showJump = true
+            }
             .overlay(alignment: .bottomTrailing) {
-                if !atBottom {
+                if showJump {
                     Button {
                         withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
                     } label: {
