@@ -65,6 +65,14 @@ struct Reaction: Codable, Hashable {
     var senders: [String]
     var mine: Bool
     var myEventId: String?
+    var users: [ReactionUser]?
+}
+
+struct ReactionUser: Codable, Hashable {
+    var id: String
+    var name: String
+    var avatar: String
+    var mine: Bool
 }
 
 struct LinkPreview: Codable, Hashable {

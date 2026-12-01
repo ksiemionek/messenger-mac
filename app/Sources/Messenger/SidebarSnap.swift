@@ -37,10 +37,12 @@ import ObjectiveC
             let p = originalImp?(this, sel, sv, pos, index) ?? pos
             guard index == 0 else { return p }
             return MainActor.assumeIsolated {
+                // our own steps of a slide pass straight through
+                if stepping { return p }
                 // never snap wider than the chat's minimum width allows; fall back to just avatars
                 let limit = sv.bounds.width - sv.dividerThickness - ConversationView.minChatWidth
                 let s = snap(p)
-                return s <= limit ? s : compactWidth
+                return glide(sv, to: s <= limit ? s : compactWidth)
             }
         }
         let imp = imp_implementationWithBlock(block)
@@ -48,6 +50,63 @@ import ObjectiveC
             class_replaceMethod(cls, sel, imp, types)
         } else {
             class_replaceMethod(cls, sel, imp, "d@:@dq")
+        }
+    }
+
+    // MARK: animated snap
+
+    /// whether the last position handed out was the avatars-only one
+    private static var lastCompact: Bool?
+    private static var glideFrom: CGFloat = 0
+    private static var glideTo: CGFloat = 0
+    private static var glideStart: CFTimeInterval = 0
+    private static var glideTimer: Timer?
+    private static var stepping = false
+    private static let glideDuration: CFTimeInterval = 0.26
+
+    /// Instead of jumping when the drag crosses between the full list and avatars only, the divider
+    /// slides there; while it does, the split view is held at the slide's current position.
+    private static func glide(_ sv: NSSplitView, to target: CGFloat) -> CGFloat {
+        let compact = target == compactWidth
+        defer { lastCompact = compact }
+        let current = sv.arrangedSubviews.first?.frame.width ?? target
+        let last = lastCompact ?? (current <= compactWidth + 1)
+        if last != compact {
+            glideFrom = glideTimer == nil ? current : glidePosition()
+            glideTo = target
+            glideStart = CACurrentMediaTime()
+            if glideTimer == nil {
+                let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak sv] _ in
+                    MainActor.assumeIsolated { step(sv) }
+                }
+                // keeps firing while the mouse is held down on the divider (event-tracking run loop mode)
+                RunLoop.main.add(timer, forMode: .common)
+                glideTimer = timer
+            }
+        }
+        if glideTimer != nil {
+            // the far end of the slide follows the mouse once it's past the full width
+            if !compact { glideTo = target }
+            return glidePosition()
+        }
+        return target
+    }
+
+    private static func glidePosition() -> CGFloat {
+        let t = min(1, (CACurrentMediaTime() - glideStart) / glideDuration)
+        let eased = 1 - pow(1 - t, 3)   // ease-out cubic
+        return glideFrom + (glideTo - glideFrom) * eased
+    }
+
+    private static func step(_ sv: NSSplitView?) {
+        guard let sv else { glideTimer?.invalidate(); glideTimer = nil; return }
+        let done = CACurrentMediaTime() - glideStart >= glideDuration
+        stepping = true
+        sv.setPosition(done ? glideTo : glidePosition(), ofDividerAt: 0)
+        stepping = false
+        if done {
+            glideTimer?.invalidate()
+            glideTimer = nil
         }
     }
 

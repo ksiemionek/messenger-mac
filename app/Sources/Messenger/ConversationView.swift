@@ -13,6 +13,9 @@ struct ConversationView: View {
     @State private var showInfo = false
     /// whether the chat is narrowed to make room for the info panel
     @State private var infoInset = false
+    /// how far the info panel is in (0 = gone, 1 = fully in); stepped frame by frame by `infoSlide`
+    @State private var infoProgress: CGFloat = 0
+    @State private var infoSlide = FrameTween()
     private let infoWidth: CGFloat = 300
     /// narrowest the messages get; below it bubbles turn into thin columns
     static let minChatWidth: CGFloat = 360
@@ -28,6 +31,10 @@ struct ConversationView: View {
     @State private var searchResults: [Message] = []
     @State private var searchIndex = 0
     @State private var searchBusy = false
+    /// the list of matches under the search field, like the phone's search results
+    @State private var showSearchList = false
+    /// height of the header (and search bar); the messages scroll under it
+    @State private var headerHeight: CGFloat = 52
     @FocusState private var searchFocused: Bool
 
     private var theme: ChatTheme { conv.theme(scheme) }
@@ -35,47 +42,66 @@ struct ConversationView: View {
     private var isGroup: Bool { !room.isDm && room.memberCount > 2 }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // above the message list: photos near the top of the list reach up under the header, and as a later
-            // sibling the list would otherwise take the header's clicks (the info button stopped responding)
-            header.zIndex(1)
-            // a hard line looks off over a wallpaper; the header colour already separates it
-            if !theme.hasBackground { Divider() }
-            if searching { searchBar; Divider() }
+        ZStack(alignment: .top) {
             VStack(spacing: 0) {
-                // the scroll view draws into its top inset, i.e. over the header, unless clipped
-                messageList.clipped()
+                // runs up under the header, which is see-through glass; the top margin keeps the first
+                // messages clear of it
+                messageList
+                    .contentMargins(.top, headerHeight, for: .scrollContent)
+                    .contentMargins(.top, headerHeight, for: .scrollIndicators)
+                    .clipped()
                 ComposerView(conv: conv, theme: theme, quickEmoji: conv.quickEmoji)
             }
             .background { ThemeBackground(theme: theme) }
+            .overlay(alignment: .top) {
+                if searching && showSearchList && !searchResults.isEmpty {
+                    searchList.padding(.top, headerHeight)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: searching && showSearchList && !searchResults.isEmpty)
+            // above the message list (a later sibling), so it keeps its clicks
+            VStack(spacing: 0) {
+                // no line under it, like the phone app: the glass alone separates it
+                header
+                if searching { searchBar; Divider() }
+            }
+            .background { headerGlass }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
         }
-        // the message list is re-laid out once, never per animation frame
-        .padding(.trailing, infoInset ? infoWidth + 1 : 0)
+        // narrowed (in one step) for the docked info panel when both fit
+        // whole points, so the list isn't re-laid out for sub-point changes
+        .padding(.trailing, infoInset ? (infoProgress * (infoWidth + 1)).rounded() : 0)
         // the theme carries on under the docked info panel, so it shows through the panel's material
         .background(alignment: .trailing) {
-            if showInfo && infoInset {
+            if infoProgress > 0 && infoInset {
                 ThemeBackground(theme: theme).frame(width: infoWidth + 1)
             }
         }
+        // like the phone app in dark mode: a black chat (behind the header too) rather than the window's grey,
+        // when the theme has no background of its own
+        .background { if scheme == .dark && !theme.hasBackground { Color.black.ignoresSafeArea() } }
         .overlay(alignment: .trailing) {
-            if showInfo {
+            if infoProgress > 0 {
                 HStack(spacing: 0) {
                     if !roomForInfo {
                         // floating over the chat it covers the header's info button; a click beside it closes it
                         Color.clear.contentShape(Rectangle()).onTapGesture(perform: toggleInfo)
                     }
-                    Divider()
+                    // a faint dark edge rather than the system divider, which shows as a white line over a theme
+                    Rectangle().fill(Color.black.opacity(0.25)).frame(width: 1)
                     ChatInfoView(room: room, conv: conv,
                                  onOpenImage: { app.viewerImage = $0 },
                                  onJump: { jumpTarget = $0 },
                                  onSearch: openSearch)
                         .frame(width: infoWidth)
                         .frame(maxHeight: .infinity)
-                        // lightly see-through: the chat (or its theme) shows blurred behind the panel
-                        .background(.regularMaterial)
+                        // see-through: the chat (or its theme) shows blurred behind the panel; black glass in dark mode
+                        .background { PanelGlass(dark: scheme == .dark) }
                 }
                 .shadow(color: .black.opacity(infoInset ? 0 : 0.18), radius: 8)
-                .transition(.move(edge: .trailing))
+                // slides in step with the chat's narrowing (same progress, same frame)
+                .offset(x: ((1 - infoProgress) * (infoWidth + 1)).rounded())
             }
         }
         .clipped()
@@ -86,7 +112,7 @@ struct ConversationView: View {
         // without room for both, the info panel floats over the chat instead of narrowing it
         .onGeometryChange(for: Bool.self) { $0.size.width >= Self.minChatWidth + infoWidth + 1 } action: { fits in
             roomForInfo = fits
-            infoInset = fits && showInfo
+            infoInset = fits
         }
         .overlay {
             if dropTargeted {
@@ -127,19 +153,22 @@ struct ConversationView: View {
         }
     }
 
-    /// Slides the info panel over the chat, and only then narrows the chat (or widens it first when closing),
-    /// so the messages don't reflow on every animation frame.
+    /// Slides the info panel in or out while the chat narrows (or widens) with it. Both are driven from one
+    /// progress value stepped every frame, not a SwiftUI animation: the message list can't follow an
+    /// animated width (its rows jump to the final width and then shake), but it lays out fine at each
+    /// real width along the way.
     private func toggleInfo() {
-        let anim = Animation.snappy(duration: 0.28)
-        if showInfo {
-            infoInset = false
-            withAnimation(anim) { showInfo = false }
+        showInfo.toggle()
+        infoSlide.run(from: infoProgress, to: showInfo ? 1 : 0, duration: 0.28) { infoProgress = $0 }
+    }
+
+    /// Behind the header: the theme's own title-bar colour, or glass the scrolled-up messages show
+    /// through (black glass in dark mode, like the phone app).
+    @ViewBuilder private var headerGlass: some View {
+        if let bar = theme.titleBar {
+            bar
         } else {
-            withAnimation(anim, completionCriteria: .logicallyComplete) {
-                showInfo = true
-            } completion: {
-                if showInfo && roomForInfo { infoInset = true }
-            }
+            PanelGlass(dark: scheme == .dark)
         }
     }
 
@@ -183,7 +212,6 @@ struct ConversationView: View {
         // its continuation; the 36 pt avatar then has 8 pt above and below, and the same 8 pt at the side
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .background(theme.titleBar ?? .clear)
         .contentShape(Rectangle())
         .gesture(WindowDragGesture())
     }
@@ -304,6 +332,7 @@ struct ConversationView: View {
         searchText = ""
         searchResults = []
         searchIndex = 0
+        showSearchList = false
     }
 
     private var searchBar: some View {
@@ -331,6 +360,9 @@ struct ConversationView: View {
                 Text(searchResults.isEmpty ? "Brak wyników" : "\(searchIndex + 1) z \(searchResults.count)")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
+            Button { showSearchList.toggle() } label: { Image(systemName: "list.bullet") }
+                .disabled(searchResults.isEmpty)
+                .help(showSearchList ? "Ukryj wyniki" : "Pokaż wszystkie wyniki")
             Button { step(1) } label: { Image(systemName: "chevron.up") }
                 .disabled(searchIndex + 1 >= searchResults.count)
                 .help("Starsze")
@@ -354,12 +386,77 @@ struct ConversationView: View {
             searchBusy = false
             searchResults = found
             searchIndex = 0
-            if let first = found.first { await show(first.eventId, ts: first.ts) }
+            // the matches as a list first; picking one (or the arrows / Return) goes to it in the chat
+            showSearchList = !found.isEmpty
         }
+    }
+
+    /// Every match: who wrote it, the text with the match in bold, and when.
+    private var searchList: some View {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(searchResults.enumerated()), id: \.element.eventId) { i, m in
+                    Button { pick(i) } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Avatar(path: m.senderAvatar, name: m.senderName, size: 34)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(m.fromMe ? String(localized: "Ty") : conv.displayName(m.sender, fallback: m.senderName))
+                                    .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                                (Text(Self.bolded(Self.snippet(m.body, q), q)) + Text(" · " + TimeFormat.short(m.date)).foregroundColor(.secondary))
+                                    .font(.system(size: 12.5)).lineLimit(2)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowButtonStyle())
+                }
+            }
+            .padding(6)
+        }
+        .frame(maxHeight: 340)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func pick(_ i: Int) {
+        searchIndex = i
+        showSearchList = false
+        let m = searchResults[i]
+        Task { await show(m.eventId, ts: m.ts) }
+    }
+
+    /// the part of a long message around the first match
+    private static func snippet(_ body: String, _ q: String) -> String {
+        let flat = body.replacingOccurrences(of: "\n", with: " ")
+        guard flat.count > 90, let r = flat.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) else { return flat }
+        let start = flat.index(r.lowerBound, offsetBy: -30, limitedBy: flat.startIndex) ?? flat.startIndex
+        return (start == flat.startIndex ? "" : "…") + flat[start...]
+    }
+
+    private static func bolded(_ text: String, _ q: String) -> AttributedString {
+        var out = AttributedString(text)
+        guard !q.isEmpty else { return out }
+        var from = text.startIndex
+        while let r = text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex) {
+            if let a = AttributedString.Index(r.lowerBound, within: out), let b = AttributedString.Index(r.upperBound, within: out) {
+                out[a..<b].font = .system(size: 12.5, weight: .bold)
+            }
+            from = r.upperBound
+        }
+        return out
     }
 
     /// +1 goes to the next older match, -1 to the next newer one.
     private func step(_ d: Int) {
+        if showSearchList, d == 1, searchIndex == 0, !searchResults.isEmpty {
+            // Return on a fresh list opens the newest match
+            pick(0)
+            return
+        }
+        showSearchList = false
         let i = searchIndex + d
         guard searchResults.indices.contains(i) else { return }
         searchIndex = i
@@ -459,13 +556,17 @@ struct ImageViewer: View {
     }
 
     private func iconButton(_ icon: String, help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        // plain frosted glass, like the other panels, rather than Liquid Glass
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 24, height: 24)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+                .contentShape(Circle())
         }
-        .glassIconButton()
-        .controlSize(.large)
+        .buttonStyle(PlainIconButtonStyle())
         .help(help)
         .accessibilityLabel(help)
     }
@@ -646,5 +747,57 @@ struct ThemeImage: View {
             guard let url = Engine.shared.mediaURL(path) else { return }
             image = await ImageCache.shared.load(url, maxPoint: 1400)
         }
+    }
+}
+
+
+/// Frosted glass for the header and the info panel: blurs what's behind it, darkened to near-black in
+/// dark mode so it reads as black glass over the black chat.
+struct PanelGlass: View {
+    let dark: Bool
+    var body: some View {
+        ZStack {
+            Rectangle().fill(dark ? .ultraThinMaterial : .regularMaterial)
+            // the dark material is a grey haze; "plus darker" with near-white takes that grey off
+            // (black stays black) while brighter things under the glass still glow through
+            if dark { Color(white: 0.9).blendMode(.plusDarker) }
+        }
+        .compositingGroup()
+    }
+}
+
+/// Steps a value from one number to another over a short time, once per screen refresh (ease-out
+/// cubic), setting it without any SwiftUI animation so each frame is an ordinary layout. Paced by the
+/// display link rather than a timer, so updates land evenly, one per frame drawn.
+@MainActor final class FrameTween: NSObject {
+    private var link: CADisplayLink?
+    private var start: CFTimeInterval = 0
+    private var duration: CFTimeInterval = 0.28
+    private var from: CGFloat = 0
+    private var to: CGFloat = 0
+    private var set: (CGFloat) -> Void = { _ in }
+
+    func run(from: CGFloat, to: CGFloat, duration: CFTimeInterval, set: @escaping (CGFloat) -> Void) {
+        link?.invalidate()
+        self.from = from; self.to = to; self.duration = duration; self.set = set
+        start = CACurrentMediaTime()
+        guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main else { apply(1); return }
+        let l = screen.displayLink(target: self, selector: #selector(step(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    @objc private func step(_ l: CADisplayLink) {
+        // aim at the moment this frame reaches the screen
+        let p = min(1, (l.targetTimestamp - start) / duration)
+        apply(p)
+        if p >= 1 { l.invalidate(); link = nil }
+    }
+
+    private func apply(_ p: Double) {
+        let eased = 1 - pow(1 - p, 3)
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) { set(from + (to - from) * eased) }
     }
 }

@@ -73,7 +73,7 @@ private extension View {
 
 /// A floating panel is its own window, so a SwiftUI material would have nothing to blur;
 /// this blurs what is behind the window (the chat), rounded with a mask.
-private struct PanelBlur: NSViewRepresentable {
+struct PanelBlur: NSViewRepresentable {
     let cornerRadius: CGFloat
 
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -100,6 +100,13 @@ private struct PanelBlur: NSViewRepresentable {
     }
 }
 
+extension View {
+    /// A sheet that shows the chat blurred through it, like the floating panels, instead of a solid fill.
+    func seeThroughSheet() -> some View {
+        presentationBackground { PanelBlur(cornerRadius: 0) }
+    }
+}
+
 /// Messenger-style emoji panel: quick reactions on top (in reaction mode), categories, search, recents.
 struct EmojiPickerView: View {
     enum Mode { case reaction, insert }
@@ -117,6 +124,8 @@ struct EmojiPickerView: View {
     @State private var hovered: EmojiItem?
     /// reaction mode starts with just the quick reactions; "+" expands to the full picker
     @State private var expanded = false
+    /// flips right after the bar is shown, so its emoji pop in one after another
+    @State private var appeared = false
 
     private let columns = Array(repeating: GridItem(.fixed(36), spacing: 2), count: 9)
     private var catalog: EmojiCatalog { .shared }
@@ -125,6 +134,7 @@ struct EmojiPickerView: View {
         if mode == .reaction && !expanded {
             quickRow.fixedSize()
                 .chrome(floating, cornerRadius: 28)
+                .onAppear { DispatchQueue.main.async { appeared = true } }
         } else {
             fullPicker
                 .chrome(floating, cornerRadius: 22)
@@ -179,6 +189,7 @@ struct EmojiPickerView: View {
                                     .opacity(!editingQuick && e == current ? 1 : 0)
                             }
                             .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: editingQuick && editingSlot == i ? 2 : 0))
+                            .popIn(appeared || expanded, index: i)
                     }
                     .buttonStyle(.plain)
                 }
@@ -201,6 +212,7 @@ struct EmojiPickerView: View {
                             .frame(width: 36, height: 36)
                             .background(Circle().fill(Color.secondary.opacity(0.22)))
                             .contentShape(Circle())
+                            .popIn(appeared, index: Prefs.split(quickRaw).count)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
@@ -315,3 +327,14 @@ private struct EmojiCell: View {
     }
 }
 
+
+private extension View {
+    /// The reaction bar's entrance, like the phone app's: each emoji springs up from small, a beat after
+    /// the one before it.
+    func popIn(_ shown: Bool, index: Int) -> some View {
+        scaleEffect(shown ? 1 : 0.2)
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 12)
+            .animation(.spring(response: 0.34, dampingFraction: 0.58).delay(Double(index) * 0.03), value: shown)
+    }
+}

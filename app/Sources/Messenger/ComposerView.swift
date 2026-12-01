@@ -22,6 +22,8 @@ struct ComposerView: View {
     @State private var showGifs = false
     /// the arrow was clicked to bring the icons back while typing
     @State private var showTools = false
+    /// the icons are folded behind the arrow (see `folding`)
+    @State private var folded = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -67,21 +69,25 @@ struct ComposerView: View {
     private var inputRow: some View {
         let h = Self.fieldHeight
         return HStack(alignment: .bottom, spacing: 0) {
-            Group {
-                if collapsed {
-                    // while typing the icons fold away behind an arrow, like in the phone app
-                    Button { withAnimation(.snappy(duration: 0.22)) { showTools = true } } label: {
-                        Image(systemName: "chevron.right").font(.system(size: 17, weight: .semibold))
-                            .frame(width: 26, height: h).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(tint)
-                    .help("Pokaż opcje")
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
-                } else {
-                    tools
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+            // while typing the icons fold away behind an arrow, like in the phone app: they shrink into
+            // the left edge one after another while the field slides over, and unfold the same way back
+            ZStack(alignment: .leading) {
+                tools
+                    .fixedSize()
+                    .frame(width: folded ? 26 : nil, alignment: .leading)
+                    .allowsHitTesting(!folded)
+                Button { unfold() } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 17, weight: .semibold))
+                        .frame(width: 26, height: h).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(tint)
+                .help("Pokaż opcje")
+                .opacity(folded ? 1 : 0)
+                .scaleEffect(folded ? 1 : 0.4)
+                .rotationEffect(.degrees(folded ? 0 : -90))
+                .animation(Self.foldSpring.delay(folded ? 0.08 : 0), value: folded)
+                .allowsHitTesting(folded)
             }
             .frame(height: h)
             .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10,
@@ -90,7 +96,7 @@ struct ComposerView: View {
             .sheet(isPresented: $showCamera) {
                 CameraSheet { url in conv.addPending([url]); focused = true }
             }
-            .padding(.trailing, collapsed ? 10 : 11.5)
+            .padding(.trailing, folded ? 10 : 11.5)
 
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("", text: $conv.draft, prompt: Text("Aa").foregroundStyle(theme.inputText(scheme).opacity(0.5)), axis: .vertical)
@@ -101,7 +107,9 @@ struct ComposerView: View {
                     .focused($focused)
                     .onChange(of: conv.draft) { old, new in
                         conv.draftChanged(); conv.mentionIndex = 0
-                        if old.isEmpty != new.isEmpty || showTools { withAnimation(.snappy(duration: 0.22)) { showTools = false } }
+                        if old.isEmpty != new.isEmpty { showTools = false }
+                        let fold = !new.isEmpty && !showTools
+                        if fold != folded { withAnimation(Self.foldSpring) { folded = fold } }
                     }
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
@@ -188,23 +196,40 @@ struct ComposerView: View {
         // the plus sits as far from the left edge as the send button / emoji from the right (centre 24.5 pt in)
         .padding(.leading, 11.5).padding(.trailing, 10.5)
         .padding(.vertical, Self.edgeInset)
+        // another chat's draft: folded or not straight away, without animating
+        .onAppear { folded = !conv.draft.isEmpty }
+        .onChange(of: conv.roomID) { showTools = false; folded = !conv.draft.isEmpty }
     }
 
     /// The icons fold into the arrow as soon as there's text, until the arrow is clicked.
-    private var collapsed: Bool { !conv.draft.isEmpty && !showTools }
+    private static let foldSpring = Animation.spring(response: 0.34, dampingFraction: 0.8)
+
+    private func unfold() {
+        showTools = true
+        withAnimation(Self.foldSpring) { folded = false }
+    }
+
+    /// One icon's part of the fold: it shrinks and fades towards the left edge, the ones nearest the
+    /// field first; unfolding brings them back from the left.
+    private func folding<V: View>(_ v: V, _ i: Int, of n: Int) -> some View {
+        v.scaleEffect(folded ? 0.3 : 1)
+            .opacity(folded ? 0 : 1)
+            .offset(x: folded ? -CGFloat(i) * 6 : 0)
+            .animation(Self.foldSpring.delay(folded ? Double(n - 1 - i) * 0.025 : Double(i) * 0.03), value: folded)
+    }
 
     private var tools: some View {
         let h = Self.fieldHeight
         return HStack(spacing: 13.8) {
-            glyphButton(help: "Wyślij plik", action: pickFiles) { PlusGlyph().frame(width: 19.8, height: 19.8) }
-            glyphButton(help: "Zrób zdjęcie") { showCamera = true } label: { CameraGlyph().frame(width: 21.8, height: 18.2) }
-            glyphButton(help: "Wyślij zdjęcia z aplikacji Zdjęcia") { showPhotos = true } label: { PhotoGlyph().frame(width: 19.8, height: 18.2) }
-                .overlay { if loadingPhotos { ProgressView().controlSize(.small) } }
-            glyphButton(help: "Wyślij GIF-a") { showGifs.toggle() } label: { GifBadge() }
+            folding(glyphButton(help: "Wyślij plik", action: pickFiles) { PlusGlyph().frame(width: 19.8, height: 19.8) }, 0, of: 5)
+            folding(glyphButton(help: "Zrób zdjęcie") { showCamera = true } label: { CameraGlyph().frame(width: 21.8, height: 18.2) }, 1, of: 5)
+            folding(glyphButton(help: "Wyślij zdjęcia z aplikacji Zdjęcia") { showPhotos = true } label: { PhotoGlyph().frame(width: 19.8, height: 18.2) }
+                .overlay { if loadingPhotos { ProgressView().controlSize(.small) } }, 2, of: 5)
+            folding(glyphButton(help: "Wyślij GIF-a") { showGifs.toggle() } label: { GifBadge() }
                 .popover(isPresented: $showGifs, arrowEdge: .top) {
                     GifPanel(conv: conv) { showGifs = false }
-                }
-            glyphButton(help: "Nagraj wiadomość głosową") { Task { await recorder.start() } } label: { MicGlyph().frame(width: 15.5, height: 19.8) }
+                }, 3, of: 5)
+            folding(glyphButton(help: "Nagraj wiadomość głosową") { Task { await recorder.start() } } label: { MicGlyph().frame(width: 15.5, height: 19.8) }, 4, of: 5)
         }
         .frame(height: h)
     }

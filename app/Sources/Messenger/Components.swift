@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVKit
+import AVFoundation
 
 // MARK: - image cache
 
@@ -207,25 +208,69 @@ struct VideoPlayerView: NSViewRepresentable {
 @Observable
 final class AudioPlayback {
     static let shared = AudioPlayback()
+    /// the voice message playing or paused part-way; nil when none
     var playingURL: URL?
+    var isPlaying = false
     var progress: Double = 0
+    var elapsed: Double = 0
+    /// 1, 1.5 or 2, like the phone app; kept for the next message
+    var rate: Float = 1
     private var player: AVPlayer?
     private var observer: Any?
 
+    /// play, pause, or resume `url`
     func toggle(_ url: URL) {
-        if playingURL == url { stop(); return }
+        if playingURL == url, let player {
+            if isPlaying { player.pause(); isPlaying = false } else { player.rate = rate; isPlaying = true }
+            return
+        }
+        start(url, at: 0)
+    }
+
+    /// 1× → 1.5× → 2× → 1×
+    func cycleRate() {
+        rate = rate == 1 ? 1.5 : rate == 1.5 ? 2 : 1
+        if isPlaying { player?.rate = rate }
+    }
+
+    /// jump to a fraction of `url`, starting it if another message (or none) is playing
+    func seek(_ url: URL, to fraction: Double) {
+        let f = min(max(fraction, 0), 1)
+        guard playingURL == url, let player, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 else {
+            start(url, at: f)
+            return
+        }
+        player.seek(to: CMTime(seconds: d * f, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        progress = f
+        elapsed = d * f
+    }
+
+    private func start(_ url: URL, at fraction: Double) {
         stop()
         let p = AVPlayer(url: url)
+        // keeps the voice's pitch when sped up
+        p.currentItem?.audioTimePitchAlgorithm = .timeDomain
         player = p
         playingURL = url
-        observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] t in
+        observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, let d = self.player?.currentItem?.duration.seconds, d.isFinite, d > 0 else { return }
-                self.progress = t.seconds / d
+                self.progress = min(t.seconds / d, 1)
+                self.elapsed = t.seconds
                 if t.seconds >= d - 0.05 { self.stop() }
             }
         }
-        p.play()
+        if fraction > 0 {
+            Task { @MainActor in
+                guard let item = p.currentItem else { return }
+                let d = (try? await item.asset.load(.duration).seconds) ?? 0
+                if d.isFinite, d > 0 { await p.seek(to: CMTime(seconds: d * fraction, preferredTimescale: 600)) }
+                if self.player === p { p.rate = self.rate }
+            }
+        } else {
+            p.rate = rate
+        }
+        isPlaying = true
     }
 
     func stop() {
@@ -234,7 +279,64 @@ final class AudioPlayback {
         player?.pause()
         player = nil
         playingURL = nil
+        isPlaying = false
         progress = 0
+        elapsed = 0
+    }
+}
+
+/// Loudness bars for a voice message, worked out from the audio itself (cached per file).
+@MainActor
+final class Waveforms {
+    static let shared = Waveforms()
+    private var cache: [URL: [Float]] = [:]
+    private var loading: [URL: Task<[Float], Never>] = [:]
+
+    func cached(_ url: URL) -> [Float]? { cache[url] }
+
+    func bars(_ url: URL, count: Int) async -> [Float] {
+        if let c = cache[url] { return c }
+        if let t = loading[url] { return await t.value }
+        let t = Task.detached(priority: .utility) { () -> [Float] in
+            (try? await Self.compute(url, count: count)) ?? Self.placeholder(url, count: count)
+        }
+        loading[url] = t
+        let v = await t.value
+        cache[url] = v
+        loading[url] = nil
+        return v
+    }
+
+    nonisolated private static func compute(_ url: URL, count: Int) async throws -> [Float] {
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        try data.write(to: tmp)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let file = try AVAudioFile(forReading: tmp)
+        let frames = AVAudioFrameCount(file.length)
+        guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames) else { return placeholder(url, count: count) }
+        try file.read(into: buf)
+        guard let ch = buf.floatChannelData?[0] else { return placeholder(url, count: count) }
+        let n = Int(buf.frameLength), per = max(n / count, 1)
+        var out: [Float] = []
+        for i in 0..<count {
+            var sum: Float = 0
+            let a = i * per, b = min(a + per, n)
+            if a >= b { out.append(0); continue }
+            for j in a..<b { sum += ch[j] * ch[j] }
+            out.append(sqrt(sum / Float(b - a)))
+        }
+        let top = max(out.max() ?? 1, 0.0001)
+        return out.map { max(0.12, pow($0 / top, 0.7)) }
+    }
+
+    /// steady-looking bars when the file can't be decoded
+    nonisolated static func placeholder(_ url: URL, count: Int) -> [Float] {
+        var seed = UInt64(truncatingIfNeeded: url.absoluteString.hashValue) | 1
+        return (0..<count).map { _ in
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return 0.25 + Float(seed >> 40 & 0xFFFF) / 65535 * 0.75
+        }
     }
 }
 

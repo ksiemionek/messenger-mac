@@ -60,8 +60,14 @@ private struct FloatingPanelAnchor<Content: View>: NSViewRepresentable {
         self.host = host
         self.panel = panel
         place()
+        // fades in while the content does its own entrance (the reaction bar's emoji pop in)
+        panel.alphaValue = 0
         parent.addChildWindow(panel, ordered: .above)
         panel.makeKey()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            panel.animator().alphaValue = 1
+        }
 
         // a click anywhere else closes it; a click on the anchor (the button that opened it) is left
         // to the button, which toggles it closed itself
@@ -94,8 +100,12 @@ private struct FloatingPanelAnchor<Content: View>: NSViewRepresentable {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         if let panel {
+            // a quick fade out; the panel is detached first so a new one can open straight away
             panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.1
+                panel.animator().alphaValue = 0
+            }, completionHandler: { panel.orderOut(nil) })
         }
         panel = nil
         host = nil

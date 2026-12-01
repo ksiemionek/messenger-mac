@@ -33,7 +33,7 @@ enum OverlayScrollers {
     }
 }
 
-/// A bare icon button: no background, dimmed while hovered or pressed.
+/// A bare icon button: no background, dimmed while hovered.
 struct PlainIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         HoverDim(pressed: configuration.isPressed) { configuration.label }
@@ -45,7 +45,9 @@ struct PlainIconButtonStyle: ButtonStyle {
         @State private var hovered = false
         var body: some View {
             label()
-                .opacity(pressed ? 0.5 : hovered ? 0.75 : 1)
+                .opacity(hovered ? 0.75 : 1)
+                // no extra dimming while pressed: that change, landing in the same update as an animated
+                // layout change (the info panel), made the pressed icon jump instead of sliding with the rest
                 .onHover { hovered = $0 }
                 .animation(.easeOut(duration: 0.12), value: hovered)
         }

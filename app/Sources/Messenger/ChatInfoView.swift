@@ -17,6 +17,8 @@ struct ChatInfoView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var addingMembers = false
+    /// the members page shows only admins ("Administratorzy" tab)
+    @State private var adminsOnly = false
 
     enum Page: Equatable { case main, customize, themes, nicknames, members, media }
 
@@ -65,7 +67,7 @@ struct ChatInfoView: View {
             Button("Zapisz") { conv.rename(newName) }
             Button("Anuluj", role: .cancel) {}
         }
-        .sheet(isPresented: $addingMembers) { AddMembersSheet(conv: conv) }
+        .sheet(isPresented: $addingMembers) { AddMembersSheet(conv: conv).seeThroughSheet() }
     }
 
     // MARK: - main page
@@ -128,9 +130,8 @@ struct ChatInfoView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack(alignment: .top, spacing: 14) {
-                if isGroup {
-                    if !left { circleButton("person.badge.plus", "Dodaj") { addingMembers = true } }
-                } else if let url = settings?.profileUrl.flatMap(URL.init(string:)) {
+                // groups add people from the members strip below, so no "Dodaj" up here
+                if !isGroup, let url = settings?.profileUrl.flatMap(URL.init(string:)) {
                     circleButton("person.fill", "Profil") { NSWorkspace.shared.open(url) }
                 }
                 circleButton(room.isMuted ? "bell.slash.fill" : "bell.fill", room.isMuted ? "Wyciszony" : "Wycisz") {
@@ -228,16 +229,6 @@ struct ChatInfoView: View {
     }
 
     @ViewBuilder private var privacyRows: some View {
-        HStack(spacing: 12) {
-            icon("timer")
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Znikające wiadomości").font(.system(size: 14))
-                Text(disappearText).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .help("Czas znikania wiadomości ustawisz w Messengerze na telefonie.")
         if settings?.encrypted == true {
             HStack(alignment: .top, spacing: 12) {
                 icon("lock.fill")
@@ -273,23 +264,10 @@ struct ChatInfoView: View {
                 app.setBlocked(room: room, userID: nil, name: room.displayName, true)
             }
         }
-        if let url = (settings?.profileUrl ?? settings?.threadUrl).flatMap(URL.init(string:)) {
-            row(icon: "exclamationmark.bubble.fill", "Zgłoś") { NSWorkspace.shared.open(url) }
-                .help("Zgłoszenia przyjmuje Facebook – otworzy się w przeglądarce")
-        }
         if isGroup && !left {
             destructiveRow(icon: "rectangle.portrait.and.arrow.right", "Opuść czat") { app.leaveChat(room) }
         }
         destructiveRow(icon: "trash.fill", "Usuń czat") { app.deleteChat(room) }
-    }
-
-    private var disappearText: String {
-        let s = settings?.disappearSeconds ?? 0
-        guard s > 0 else { return String(localized: "Wył.") }
-        if s < 3600 { return String(localized: "\(s / 60) min") }
-        if s < 86400 { return String(localized: "\(s / 3600) godz.") }
-        let d = s / 86400
-        return d == 1 ? String(localized: "1 dzień") : String(localized: "\(d) dni")
     }
 
     private func createGroup() {
@@ -330,10 +308,29 @@ struct ChatInfoView: View {
     private var members: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                if !left {
-                    row(icon: "person.badge.plus", "Dodaj osoby") { addingMembers = true }
+                // "Wszyscy" / "Administratorzy", like the phone
+                PillTabs(selection: $adminsOnly, items: [("Wszyscy", false), ("Administratorzy", true)])
+                    .padding(.horizontal, 4).padding(.bottom, 4)
+                Text(String(localized: "\(sortedMembers.count) użytkowników"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.bottom, 2)
+                if !left && !adminsOnly {
+                    // lined up with the people below: a round icon in the avatar's place, the label where names start
+                    Button { addingMembers = true } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Color.secondary.opacity(0.18)))
+                            Text("Dodaj osoby").font(.system(size: 14, weight: .medium))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                ForEach(sortedMembers) { m in memberRow(m) }
+                ForEach(sortedMembers.filter { !adminsOnly || $0.isAdmin }) { m in memberRow(m) }
                 if !canManage && !left {
                     Text("Tylko administratorzy mogą usuwać osoby i zmieniać ich uprawnienia.")
                         .font(.caption).foregroundStyle(.secondary).padding(10)
@@ -360,20 +357,31 @@ struct ChatInfoView: View {
                 if m.isMe {
                     if !left { Button("Opuść czat", role: .destructive) { app.leaveChat(room) } }
                 } else {
+                    if let url = Self.profileURL(m.userId) {
+                        Button("Zobacz profil na Facebooku") { NSWorkspace.shared.open(url) }
+                    }
                     if canManage && !left {
                         if m.isAdmin {
                             Button("Usuń uprawnienia administratora") { conv.setAdmin(m, false) }
                         } else {
-                            Button("Mianuj administratorem") { conv.setAdmin(m, true) }
+                            Button("Nadaj uprawnienia administratora") { conv.setAdmin(m, true) }
                         }
-                        Button("Usuń z grupy", role: .destructive) { conv.removeMember(m, name: name) }
-                        Divider()
                     }
+                    Button("Wyślij wiadomość") {
+                        let person = Person(id: Self.facebookID(m.userId) ?? m.userId, mxid: m.userId, name: m.name, avatar: m.avatar)
+                        Task { try? await app.openDM(with: person) }
+                    }
+                    Divider()
                     Button("Zablokuj") { app.setBlocked(room: room, userID: m.userId, name: name, true) }
+                    if canManage && !left {
+                        Button("Usuń z grupy", role: .destructive) { conv.removeMember(m, name: name) }
+                    }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold))
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
+                Image(systemName: "ellipsis").font(.system(size: 13, weight: .bold))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.secondary.opacity(0.16)))
+                    .contentShape(Circle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -382,6 +390,16 @@ struct ChatInfoView: View {
             .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
+    }
+
+    /// "@fb_123:local" → "123"
+    static func facebookID(_ userID: String) -> String? {
+        guard userID.hasPrefix("@fb_"), let colon = userID.firstIndex(of: ":") else { return nil }
+        return String(userID[userID.index(userID.startIndex, offsetBy: 4)..<colon])
+    }
+
+    static func profileURL(_ userID: String) -> URL? {
+        facebookID(userID).flatMap { URL(string: "https://www.facebook.com/\($0)") }
     }
 
     // MARK: - building blocks
@@ -458,6 +476,9 @@ struct ChatInfoView: View {
                 Spacer()
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
+            // a scroll view right below reaches up under the title bar and, as a later sibling, would take
+            // the back button's clicks (the members page)
+            .zIndex(1)
             Divider()
             content()
         }
@@ -510,15 +531,54 @@ struct MediaAndFilesPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $kind) {
-                Text("Multimedia").tag("media")
-                Text("Pliki").tag("files")
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(10)
+            PillTabs(selection: $kind, items: [("Multimedia", "media"), ("Pliki", "files"), ("Linki", "links")])
+                .padding(10)
             MediaPage(conv: conv, kind: kind, onOpenImage: onOpenImage, onJump: onJump).id(kind)
         }
+    }
+}
+
+/// Two or three tabs in a grey capsule, the chosen one on a lighter pill (members, media pages).
+struct PillTabs<T: Hashable>: View {
+    @Binding var selection: T
+    let items: [(LocalizedStringKey, T)]
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(items.indices, id: \.self) { i in
+                let (title, value) = items[i]
+                Button { withAnimation(.snappy(duration: 0.22)) { selection = value } } label: {
+                    Text(title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity).frame(height: 26)
+                        .background {
+                            if selection == value {
+                                Capsule().fill(Color.secondary.opacity(0.28)).matchedGeometryEffect(id: "pill", in: ns)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+    }
+}
+
+/// A small grey capsule button that matches the panel's back button and tabs.
+struct PillButtonStyle: ButtonStyle {
+    /// Accent-filled with white text, for the confirming button of a pair.
+    var prominent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(prominent ? AnyShapeStyle(Color.white) : AnyShapeStyle(.foreground))
+            .padding(.horizontal, 12).frame(height: 26)
+            .background(Capsule().fill(prominent ? Color.mxBlue.opacity(configuration.isPressed ? 0.75 : 1)
+                                                 : Color.secondary.opacity(configuration.isPressed ? 0.3 : 0.18)))
+            .contentShape(Capsule())
     }
 }
 
@@ -549,16 +609,23 @@ struct ThemePickerPage: View {
     let conv: ConversationModel
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var scheme
+    /// The theme picked in the grid but not applied yet: the preview shows it until "Zastosuj".
+    @State private var pending: ThemeInfo?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 preview
+                confirmBar
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 14) {
                     ForEach(app.themes) { t in
                         let ct = ChatTheme(t, scheme: scheme)
-                        let selected = conv.settings?.themeFbid == t.fbid
-                        Button { conv.setTheme(t) } label: {
+                        let selected = (pending?.fbid ?? conv.settings?.themeFbid) == t.fbid
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                pending = t.fbid == conv.settings?.themeFbid ? nil : t
+                            }
+                        } label: {
                             VStack(spacing: 6) {
                                 ThemeIcon(theme: ct, iconURL: t.iconUrl, size: 44)
                                     .overlay(Circle().strokeBorder(Color.primary.opacity(selected ? 0.9 : 0), lineWidth: 2.5).padding(-5))
@@ -577,11 +644,17 @@ struct ThemePickerPage: View {
             .padding(14)
             .thinScrollBar(lane: 12)
         }
+        .onChange(of: conv.roomID) { pending = nil }
     }
 
-    /// Two sample bubbles on the current theme's wallpaper.
+    /// The theme the preview shows: the one picked, else the chat's own.
+    private var shown: ChatTheme {
+        pending.map { ChatTheme($0, scheme: scheme) } ?? conv.theme(scheme)
+    }
+
+    /// Two sample bubbles on the theme's wallpaper.
     private var preview: some View {
-        let t = conv.theme(scheme)
+        let t = shown
         return VStack(spacing: 6) {
             HStack {
                 Text("Hej! Jak leci? 👋")
@@ -607,6 +680,24 @@ struct ThemePickerPage: View {
                 ThemeBackground(theme: t)
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    /// "Anuluj" / "Zastosuj" under the preview while a different theme is picked.
+    @ViewBuilder private var confirmBar: some View {
+        if let p = pending {
+            HStack(spacing: 8) {
+                Text(loc(p.name)).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Button("Anuluj") { withAnimation(.easeOut(duration: 0.2)) { pending = nil } }
+                    .buttonStyle(PillButtonStyle())
+                Button("Zastosuj") {
+                    conv.setTheme(p)
+                    withAnimation(.easeOut(duration: 0.2)) { pending = nil }
+                }
+                .buttonStyle(PillButtonStyle(prominent: true))
+            }
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 }
@@ -702,9 +793,15 @@ struct MediaPage: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                  VStack(spacing: 0) {
                     if kind == "media" {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 3), count: 3), spacing: 3) {
                             ForEach(items) { m in mediaCell(m) }
+                        }
+                        .padding(6)
+                    } else if kind == "links" {
+                        VStack(spacing: 2) {
+                            ForEach(items) { m in linkRow(m) }
                         }
                         .padding(6)
                     } else {
@@ -714,7 +811,8 @@ struct MediaPage: View {
                         .padding(6)
                     }
                     footer
-                        .thinScrollBar(lane: 12)
+                  }
+                  .thinScrollBar(lane: 12)
                 }
             }
         }
@@ -739,7 +837,8 @@ struct MediaPage: View {
         VStack(spacing: 8) {
             if reachedStart {
                 Text(!items.isEmpty ? "To już wszystko"
-                     : kind == "media" ? "Brak zdjęć i filmów w tym czacie" : "Brak plików w tym czacie")
+                     : kind == "media" ? "Brak zdjęć i filmów w tym czacie"
+                     : kind == "links" ? "Brak linków w tym czacie" : "Brak plików w tym czacie")
                     .font(.caption).foregroundStyle(.secondary)
             } else if loading {
                 ProgressView().controlSize(.small)
@@ -747,10 +846,12 @@ struct MediaPage: View {
             } else if paused {
                 Text(kind == "media"
                      ? (items.isEmpty ? "Nie znaleziono zdjęć i filmów" : "Nie znaleziono więcej zdjęć i filmów")
+                     : kind == "links"
+                     ? (items.isEmpty ? "Nie znaleziono linków" : "Nie znaleziono więcej linków")
                      : (items.isEmpty ? "Nie znaleziono plików" : "Nie znaleziono więcej plików"))
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Szukaj dalej") { paused = false; Task { await loadMore() } }
-                    .controlSize(.small)
+                    .buttonStyle(PillButtonStyle())
             }
             if !reachedStart, let until = searchedUntil {
                 Text("Przeszukano historię do \(until)").font(.caption2).foregroundStyle(.tertiary)
@@ -837,6 +938,43 @@ struct MediaPage: View {
         }
         .buttonStyle(RowButtonStyle())
         .contextMenu { Button("Pokaż w czacie") { onJump(m.eventId) } }
+    }
+
+    /// A shared link: its preview picture, title and address, like the phone's "Linki" tab.
+    @ViewBuilder private func linkRow(_ m: Message) -> some View {
+        let preview = m.links?.first
+        if let url = preview.flatMap({ URL(string: $0.url) }) ?? Linkifier.firstURL(m.body) {
+            Button { NSWorkspace.shared.open(url) } label: {
+                HStack(spacing: 10) {
+                    Group {
+                        if let img = preview?.image, !img.isEmpty {
+                            RemoteImage(path: img, maxPoint: 80)
+                        } else {
+                            Image(systemName: "link").font(.system(size: 15, weight: .semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .background(Color.secondary.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(preview?.title.flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString)
+                            .font(.system(size: 13, weight: .medium)).lineLimit(2)
+                        Text([url.host ?? "", TimeFormat.separator(m.date)].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RowButtonStyle())
+            .contextMenu {
+                Button("Pokaż w czacie") { onJump(m.eventId) }
+                Button("Kopiuj link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                }
+            }
+        }
     }
 
     private func subtitle(_ m: Message) -> String {

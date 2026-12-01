@@ -980,18 +980,25 @@ func (e *Engine) handleRename(w http.ResponseWriter, r *http.Request) {
 	taskResult(w, e.renameThread(ctx, roomParam(r), strings.TrimSpace(req.Name)))
 }
 
-// handleRoomMedia lists photos/videos (kind=media) or files (kind=files) of a chat, newest first.
+// handleRoomMedia lists photos/videos (kind=media), files (kind=files) or messages with links
+// (kind=links) of a chat, newest first.
 func (e *Engine) handleRoomMedia(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	kind := r.URL.Query().Get("kind")
 	types := "'m.image','m.video'"
-	if r.URL.Query().Get("kind") == "files" {
+	extra := ""
+	switch kind {
+	case "files":
 		types = "'m.file','m.audio'"
+	case "links":
+		types = "'m.text','m.notice'"
+		extra = " AND (content LIKE '%http%' OR content LIKE '%www.%')"
 	}
 	beforeTS, _ := strconv.ParseInt(r.URL.Query().Get("before_ts"), 10, 64)
 	if beforeTS <= 0 {
 		beforeTS = 1 << 62
 	}
-	q := "SELECT " + eventCols + " FROM lm_event WHERE room_id=$1 AND rel_type='' AND redacted=0 AND type='m.room.message' AND ts<$2 AND json_extract(content, '$.msgtype') IN (" + types + ") ORDER BY ts DESC, seq DESC LIMIT 120"
+	q := "SELECT " + eventCols + " FROM lm_event WHERE room_id=$1 AND rel_type='' AND redacted=0 AND type='m.room.message' AND ts<$2 AND json_extract(content, '$.msgtype') IN (" + types + ")" + extra + " ORDER BY ts DESC, seq DESC LIMIT 120"
 	evts, err := e.store.queryEvents(ctx, q, roomParam(r), beforeTS)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -1000,7 +1007,15 @@ func (e *Engine) handleRoomMedia(w http.ResponseWriter, r *http.Request) {
 	pc := e.lm.newProfileCache(ctx, roomParam(r))
 	out := make([]*Message, 0, len(evts))
 	for _, ev := range evts {
-		if m := e.lm.cook(ctx, ev, nil, pc); m != nil && m.Media != nil {
+		m := e.lm.cook(ctx, ev, nil, pc)
+		if m == nil {
+			continue
+		}
+		if kind == "links" {
+			if len(m.Links) > 0 || strings.Contains(m.Body, "http") || strings.Contains(m.Body, "www.") {
+				out = append(out, m)
+			}
+		} else if m.Media != nil {
 			out = append(out, m)
 		}
 	}

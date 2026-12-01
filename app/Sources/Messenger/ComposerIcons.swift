@@ -118,3 +118,35 @@ struct SendGlyph: Shape {
     }
 }
 
+
+/// The phone app's "new message" icon: a rounded square open at the top-right corner, with a pencil
+/// stroke from its middle out through the gap.
+struct ComposeGlyph: View {
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height)
+            let w = s * 0.095
+            ZStack {
+                Path { p in
+                    let x0 = s * 0.1, y0 = s * 0.14, x1 = s * 0.86, y1 = s * 0.9, r = s * 0.24
+                    p.move(to: CGPoint(x: s * 0.5, y: y0))
+                    p.addLine(to: CGPoint(x: x0 + r, y: y0))
+                    p.addQuadCurve(to: CGPoint(x: x0, y: y0 + r), control: CGPoint(x: x0, y: y0))
+                    p.addLine(to: CGPoint(x: x0, y: y1 - r))
+                    p.addQuadCurve(to: CGPoint(x: x0 + r, y: y1), control: CGPoint(x: x0, y: y1))
+                    p.addLine(to: CGPoint(x: x1 - r, y: y1))
+                    p.addQuadCurve(to: CGPoint(x: x1, y: y1 - r), control: CGPoint(x: x1, y: y1))
+                    p.addLine(to: CGPoint(x: x1, y: s * 0.54))
+                }
+                .stroke(style: StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round))
+                Path { p in
+                    p.move(to: CGPoint(x: s * 0.46, y: s * 0.54))
+                    p.addLine(to: CGPoint(x: s * 0.9, y: s * 0.1))
+                }
+                .stroke(style: StrokeStyle(lineWidth: w * 1.15, lineCap: .round))
+            }
+            .frame(width: s, height: s)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+}

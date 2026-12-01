@@ -188,8 +188,8 @@ struct MainView: View {
         .onChange(of: columns) { _, new in
             if new != .all { columns = .all }
         }
-        .sheet(item: Bindable(app).forwarding) { msg in ForwardSheet(message: msg) }
-        .sheet(isPresented: Bindable(app).composingNew, onDismiss: { app.composePreset = [] }) { NewChatSheet() }
+        .sheet(item: Bindable(app).forwarding) { msg in ForwardSheet(message: msg).seeThroughSheet() }
+        .sheet(isPresented: Bindable(app).composingNew, onDismiss: { app.composePreset = [] }) { NewChatSheet().seeThroughSheet() }
         .navigationTitle("")
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)

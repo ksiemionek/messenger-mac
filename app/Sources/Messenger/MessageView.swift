@@ -24,6 +24,53 @@ struct MaxWidth: Layout {
     }
 }
 
+/// Stacks a message's parts (media, text, link preview) like a VStack, but widens the parts marked
+/// `stretchInBubble()` to the widest other part, so a link preview lines up with the text above it
+/// and the reaction pill sits on its corner.
+struct BubbleStack: Layout {
+    let trailing: Bool
+    var spacing: CGFloat = 2
+
+    private func widths(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (CGFloat, [CGFloat]) {
+        let each = subviews.map { sub -> CGFloat in
+            if sub[StretchInBubble.self] {
+                let natural = sub.sizeThatFits(.unspecified).width
+                return min(natural, proposal.width ?? natural)
+            }
+            return sub.sizeThatFits(proposal).width
+        }
+        return (each.max() ?? 0, each)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (w, _) = widths(proposal, subviews)
+        var h: CGFloat = 0
+        for (i, sub) in subviews.enumerated() {
+            let p = sub[StretchInBubble.self] ? ProposedViewSize(width: w, height: nil) : ProposedViewSize(width: proposal.width, height: nil)
+            h += sub.sizeThatFits(p).height + (i > 0 ? spacing : 0)
+        }
+        return CGSize(width: w, height: h)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (w, _) = widths(proposal, subviews)
+        var y = bounds.minY
+        for sub in subviews {
+            let p = sub[StretchInBubble.self] ? ProposedViewSize(width: w, height: nil) : ProposedViewSize(width: proposal.width, height: nil)
+            let size = sub.sizeThatFits(p)
+            let x = trailing ? bounds.maxX - size.width : bounds.minX
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: size.width, height: size.height))
+            y += size.height + spacing
+        }
+    }
+}
+
+private struct StretchInBubble: LayoutValueKey { static let defaultValue = false }
+
+extension View {
+    func stretchInBubble() -> some View { layoutValue(key: StretchInBubble.self, value: true) }
+}
+
 /// Copies a full-size image from the engine to the clipboard.
 enum ImageClipboard {
     /// GIFs also keep their original data so they stay animated where that's supported.
@@ -41,6 +88,11 @@ enum ImageClipboard {
 /// Text with clickable links. NSDataDetector is costly to create and run, so it is shared and its results cached.
 enum Linkifier {
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// the first web address in `text`
+    static func firstURL(_ text: String) -> URL? {
+        detector?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))?.url
+    }
     private final class Box { let value: AttributedString; init(_ v: AttributedString) { value = v } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 2000; return c }()
 
@@ -92,6 +144,9 @@ struct MessageRow: View, Equatable {
     @AppStorage(PrefKey.textScale) private var textScale = 1.0
     @State private var hovering = false
     @State private var showPicker = false
+    @State private var showReactors = false
+    /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 6 pt
+    static let reactionRoom: CGFloat = 18
 
     private var incomingColor: Color { theme.incomingSolid(scheme) }
     private var metaColor: Color { theme.hasBackground ? theme.secondaryTextColor : .secondary }
@@ -140,19 +195,19 @@ struct MessageRow: View, Equatable {
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if msg.fromMe { Spacer(minLength: 80) }
-                if !msg.fromMe { avatarSlot.padding(.leading, 12).padding(.bottom, hasReactions ? 16 : 0) }
+                if !msg.fromMe { avatarSlot.padding(.leading, 12).padding(.bottom, hasReactions ? Self.reactionRoom : 0) }
                 VStack(alignment: side, spacing: 3) {
                     if let reply = msg.replyTo { replyQuote(reply) }
                     HStack(alignment: .center, spacing: 6) {
                         if msg.fromMe { actions }
-                        MaxWidth(max: 520) { content }
+                        MaxWidth(max: 440) { content }
                             .scaleEffect(highlighted ? 1.08 : 1, anchor: msg.fromMe ? .trailing : .leading)
                             .brightness(highlighted ? 0.16 : 0)
                             .animation(.spring(response: 0.32, dampingFraction: 0.55), value: highlighted)
                             .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
                             .overlay(alignment: msg.fromMe ? .bottomLeading : .bottomTrailing) { reactionsBadge }
                             .contextMenu { menuItems }
-                            .padding(.bottom, hasReactions ? 16 : 0)
+                            .padding(.bottom, hasReactions ? Self.reactionRoom : 0)
                         if !msg.fromMe { actions }
                     }
                 }
@@ -190,11 +245,11 @@ struct MessageRow: View, Equatable {
         } else if msg.isOnlyEmoji {
             Text(msg.body).font(.system(size: 40 * textScale))
         } else {
-            VStack(alignment: side, spacing: 2) {
+            BubbleStack(trailing: msg.fromMe) {
                 if let media = msg.media { mediaView(media) }
                 if msg.kind == "location" { locationView }
                 if !msg.body.isEmpty || msg.kind == "text" { textBubble }
-                if let link = msg.links?.first, !link.url.isEmpty { linkCard(link) }
+                if let link = msg.links?.first, !link.url.isEmpty { linkCard(link).stretchInBubble() }
             }
         }
     }
@@ -313,7 +368,9 @@ struct MessageRow: View, Equatable {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 if let img = link.image, !img.isEmpty {
-                    RemoteImage(path: img, maxPoint: 400).frame(maxWidth: .infinity).frame(height: 140).clipped()
+                    Color.clear.aspectRatio(2, contentMode: .fit)
+                        .overlay { RemoteImage(path: img, maxPoint: 520) }
+                        .clipped()
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     if let t = link.title, !t.isEmpty { Text(t).font(.callout.bold()).lineLimit(2) }
@@ -326,7 +383,8 @@ struct MessageRow: View, Equatable {
                 }
                 .padding(10)
             }
-            .frame(maxWidth: 280, alignment: .leading)
+            // as wide as the text above it (at least 280), so the two read as one message
+            .frame(minWidth: 220, idealWidth: 280, maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 14).fill(incomingColor))
             .clipShape(RoundedRectangle(cornerRadius: 14))
         }
@@ -355,13 +413,15 @@ struct MessageRow: View, Equatable {
             }
             .padding(.horizontal, 6)
             Button { onJump(r.eventId) } label: {
-                MaxWidth(max: 420) {
+                MaxWidth(max: 380) {
                     Text(loc(r.preview))
-                        .font(.system(size: 14.5 * textScale))
+                        // a size below the messages' 14.5, as on the phone; 10 pt above the text and 8 pt below
+                        // it to the reply's edge (the user's pick of the drawn variants)
+                        .font(.system(size: 13.5 * textScale))
                         .lineLimit(3)
                         .foregroundStyle(theme.quoteText(scheme))
                         .italic(r.deleted)
-                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4 + tuck)
+                        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 8 + tuck)
                         .background(shape.fill(theme.quoteFill(scheme)))
                 }
             }
@@ -383,17 +443,33 @@ struct MessageRow: View, Equatable {
 
     @ViewBuilder private var reactionsBadge: some View {
         if let reactions = msg.reactions, !reactions.isEmpty {
-            HStack(spacing: 1) {
-                ForEach(reactions.prefix(3), id: \.key) { r in Text(r.key).font(.system(size: 12)) }
-                let total = reactions.reduce(0) { $0 + $1.count }
-                if total > 1 { Text("\(total)").font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 2) }
+            let total = reactions.reduce(0) { $0 + $1.count }
+            Button { showReactors.toggle() } label: {
+                HStack(spacing: 1) {
+                    ForEach(reactions.prefix(3), id: \.key) { r in Text(r.key).font(.system(size: 14)) }
+                    if total > 1 {
+                        Text("\(total)").font(.system(size: 12, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(scheme == .dark ? Color.white.opacity(0.9) : Color.primary.opacity(0.75))
+                            .padding(.leading, 3)
+                    }
+                }
+                .padding(.horizontal, total > 1 ? 7 : 5).frame(height: 24)
+                .background {
+                    // flat, no outline: a shadow reads as a dark ring on themed backgrounds
+                    Capsule().fill(theme.reactionPill ?? (scheme == .dark ? Color(white: 0.2) : .white))
+                        .shadow(color: .black.opacity(scheme == .dark || theme.hasBackground ? 0 : 0.15), radius: 1.5, y: 0.5)
+                }
+                .contentShape(Capsule())
             }
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(Capsule().fill(theme.reactionPill ?? (scheme == .dark ? Color(white: 0.17) : .white)).shadow(color: .black.opacity(0.18), radius: 1.5, y: 0.5))
-            .offset(x: msg.fromMe ? -4 : 4, y: 15)
-            .help(reactions.map { "\($0.key) \($0.senders.joined(separator: ", "))" }.joined(separator: "\n"))
-            .onTapGesture {
-                if let mine = reactions.first(where: \.mine) { conv.react(msg, mine.key) }
+            .buttonStyle(.plain)
+            .offset(x: msg.fromMe ? -4 : 4, y: Self.reactionRoom)
+            .help("Kto zareagował")
+            .floatingPanel(isPresented: $showReactors) {
+                ReactionsListView(reactions: msg.reactions ?? [], me: conv.app.status?.user, onRemove: { key in
+                    showReactors = false
+                    conv.react(msg, key)
+                }, onClose: { showReactors = false })
+                .background(PanelBlur(cornerRadius: 18)).padding(1)
             }
         }
     }
@@ -428,7 +504,7 @@ struct MessageRow: View, Equatable {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .padding(.bottom, hasReactions ? 16 : 0)
+        .padding(.bottom, hasReactions ? Self.reactionRoom : 0)
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
     }
@@ -536,34 +612,95 @@ struct VoiceMessageView: View {
     let background: Color
     let theme: ChatTheme
     private var playback: AudioPlayback { AudioPlayback.shared }
+    @State private var bars: [Float] = []
+    private static let barCount = 30
 
     var body: some View {
-        let playing = playback.playingURL == url
+        let active = playback.playingURL == url
+        let playing = active && playback.isPlaying
+        let fg = fromMe ? theme.outgoingText : theme.incomingTextColor
         HStack(spacing: 10) {
+            // like the phone: a filled circle with the play/pause glyph
             Button { playback.toggle(url) } label: {
-                Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 26))
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(fromMe ? (theme.colors.first ?? theme.accent) : .white)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(fromMe ? theme.outgoingText : theme.accent))
             }
             .buttonStyle(.plain)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill((fromMe ? theme.outgoingText : Color.secondary).opacity(0.35))
-                    Capsule().fill(fromMe ? theme.outgoingText : theme.accent)
-                        .frame(width: geo.size.width * (playing ? playback.progress : 0))
+            .help(playing ? "Wstrzymaj" : "Odtwórz")
+
+            waveform(progress: active ? playback.progress : 0, color: fg)
+                .frame(width: CGFloat(Self.barCount) * 4.5, height: 26)
+
+            HStack(spacing: 6) {
+                if active {
+                    // 1× → 1.5× → 2× → 1×, like the phone
+                    Button { playback.cycleRate() } label: {
+                        Text(rateText)
+                            .font(.system(size: 11, weight: .bold)).monospacedDigit()
+                            .foregroundStyle(fg)
+                            .padding(.horizontal, 7).frame(height: 20)
+                            .background(Capsule().fill(fg.opacity(0.2)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Prędkość odtwarzania")
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
+                // while playing, the time left
+                Text(timeText(active ? max(durationSeconds - playback.elapsed, 0) : durationSeconds))
+                    .font(.system(size: 12.5).monospacedDigit()).foregroundStyle(fg)
+                    .frame(minWidth: 30, alignment: .trailing)
             }
-            .frame(width: 140, height: 4)
-            Text(durationText).font(.caption.monospacedDigit())
+            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: active)
         }
-        .foregroundStyle(fromMe ? theme.outgoingText : theme.incomingTextColor)
-        .padding(.horizontal, 10).padding(.vertical, 8)
+        .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
         .background {
             if fromMe { ViewportGradient(colors: theme.colors, shape: Capsule()) } else { Capsule().fill(background) }
         }
+        .task(id: url) {
+            if let c = Waveforms.shared.cached(url) { bars = c; return }
+            let v = await Waveforms.shared.bars(url, count: Self.barCount)
+            withAnimation(.easeOut(duration: 0.25)) { bars = v }
+        }
     }
 
-    private var durationText: String {
-        guard let ms = durationMs, ms > 0 else { return "" }
-        let s = ms / 1000
+    private func waveform(progress: Double, color: Color) -> some View {
+        GeometryReader { geo in
+            let shown = bars.isEmpty ? Array(repeating: Float(0.15), count: Self.barCount) : bars
+            let step = geo.size.width / CGFloat(shown.count)
+            HStack(alignment: .center, spacing: 0) {
+                ForEach(shown.indices, id: \.self) { i in
+                    let played = (Double(i) + 0.5) / Double(shown.count) <= progress
+                    Capsule()
+                        .fill(color.opacity(played || progress == 0 ? 1 : 0.4))
+                        .frame(width: 2.5, height: max(3, geo.size.height * CGFloat(shown[i])))
+                        .frame(width: step)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            // a click on the wave jumps there
+            .onTapGesture(coordinateSpace: .local) { p in playback.seek(url, to: p.x / max(geo.size.width, 1)) }
+        }
+    }
+
+    private var durationSeconds: Double { Double(durationMs ?? 0) / 1000 }
+
+    private var rateText: String {
+        switch playback.rate {
+        case 1.5: return String(localized: "1,5x")
+        case 2: return "2x"
+        default: return "1x"
+        }
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        guard seconds > 0 else { return "" }
+        let s = Int(seconds.rounded())
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 }

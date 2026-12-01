@@ -238,6 +238,15 @@ type Reaction struct {
 	Senders   []string   `json:"senders"`
 	Mine      bool       `json:"mine"`
 	MyEventID id.EventID `json:"my_event_id,omitempty"`
+	// who reacted, in the same order as Senders
+	Users []ReactionUser `json:"users,omitempty"`
+}
+
+type ReactionUser struct {
+	ID     id.UserID `json:"id"`
+	Name   string    `json:"name"`
+	Avatar string    `json:"avatar"`
+	Mine   bool      `json:"mine"`
 }
 
 type LinkPreview struct {
@@ -391,8 +400,9 @@ func (lm *LocalMatrix) cook(ctx context.Context, e *StoredEvent, related []*Stor
 				order = append(order, key)
 			}
 			re.Count++
-			name, _ := pc.get(ctx, r.Sender)
+			name, avatar := pc.get(ctx, r.Sender)
 			re.Senders = append(re.Senders, name)
+			re.Users = append(re.Users, ReactionUser{ID: r.Sender, Name: name, Avatar: avatar, Mine: r.Sender == meMXID})
 			if r.Sender == meMXID {
 				re.Mine = true
 				re.MyEventID = r.EventID

@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 enum PrefKey {
+    /// room ID → time of its last message when it was hidden from the chat list
+    static let hiddenChats = "hiddenChats"
     static let quickReactions = "quickReactions"
     static let recentEmoji = "recentEmoji"
     static let notifEnabled = "notifEnabled"
@@ -80,22 +82,33 @@ struct ChatTheme: Identifiable, Hashable {
 
     var incomingTextColor: Color { incomingText ?? .primary }
 
-    /// Bubble behind a quoted message in a reply. Like the phone app: themes with their own bubble colour
-    /// and a wallpaper get that colour see-through (the wallpaper tints it), the others a lighter shade.
+    /// Bubble behind a quoted message in a reply, matching the phone app:
+    /// - a theme (own bubble colour or a wallpaper): a shade of the bubble, lighter on a dark bubble and
+    ///   darker on a light one, so the quote reads apart from the reply that overlaps it;
+    /// - no theme: a darker grey than the reply on black (a touch darker than the bubble in light mode).
     func quoteFill(_ scheme: ColorScheme) -> Color {
         let base = incomingSolid(scheme)
-        if incoming != nil && hasBackground { return base.opacity(0.62) }
-        let dark = (ChatTheme.luminance(base) ?? 0) < 0.3
-        return dark ? base.mix(with: .white, by: 0.12) : base.mix(with: .black, by: 0.06)
+        if incoming != nil || hasBackground {
+            let dark = (ChatTheme.luminance(base) ?? 0) < 0.3
+            return dark ? base.mix(with: .white, by: 0.13) : base.mix(with: .black, by: 0.07)
+        }
+        return scheme == .dark ? Color(white: 0.11) : base.mix(with: .black, by: 0.06)
     }
 
-    /// Text and arrow of a quote: the theme colour, lightened on dark bubbles (light blue, lavender…),
-    /// or the bubble's own text colour when that wouldn't be readable.
     /// The composer icons' colour: the theme's own tint, else the end of the bubble gradient.
     var iconTint: Color { composerTint ?? colors.last ?? .mxBlue }
 
-    /// Quoted text in replies, in the same colour as the composer icons.
-    func quoteText(_ scheme: ColorScheme) -> Color { iconTint }
+    /// Text and arrow of a quote, as on the phone: the bubble's own text colour muted (lavender on a navy
+    /// bubble), a light shade of the theme colour on stock bubbles over a wallpaper, or plain grey.
+    func quoteText(_ scheme: ColorScheme) -> Color {
+        if incoming != nil {
+            return incomingTextColor.mix(with: incomingSolid(scheme), by: 0.42)
+        }
+        if hasBackground {
+            return scheme == .dark ? iconTint.mix(with: .white, by: 0.4) : iconTint
+        }
+        return scheme == .dark ? Color(white: 0.66) : Color(white: 0.42)
+    }
 
     /// Theme's input colour, unless it's the flat grey Facebook sends for some custom themes.
     private var usableComposerInput: Color? {

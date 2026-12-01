@@ -65,11 +65,35 @@ final class AppModel {
 
     var selectedRoom: Room? { rooms.first { $0.roomId == selectedRoomID } }
 
+    /// Chats hidden from the list (room → time of their last message then). Only on this Mac; a newer
+    /// message, from anyone, brings the chat back. Search still finds them.
+    var hiddenChats: [String: Int64] = (UserDefaults.standard.dictionary(forKey: PrefKey.hiddenChats) as? [String: Int64]) ?? [:] {
+        didSet { UserDefaults.standard.set(hiddenChats, forKey: PrefKey.hiddenChats) }
+    }
+
+    func isHidden(_ room: Room) -> Bool {
+        guard let at = hiddenChats[room.roomId] else { return false }
+        return room.lastTs <= at
+    }
+
+    func hideChat(_ room: Room) {
+        hiddenChats[room.roomId] = room.lastTs
+        if selectedRoomID == room.roomId { selectedRoomID = nil }
+        updateBadge()
+    }
+
+    /// forgets hidden chats that have had a new message since
+    private func pruneHidden() {
+        let stale = hiddenChats.filter { id, at in rooms.first { $0.roomId == id }.map { $0.lastTs > at } ?? false }
+        if !stale.isEmpty { for id in stale.keys { hiddenChats[id] = nil } }
+    }
+
     var filteredRooms: [Room] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         return rooms.filter { room in
             if !q.isEmpty { return room.displayName.lowercased().contains(q) || room.lastPreview.lowercased().contains(q) }
             if showRequests { return room.isRequest }
+            if isHidden(room) && room.roomId != selectedRoomID { return false }
             if unreadOnly && !showArchived && !room.isUnread && room.roomId != selectedRoomID { return false }
             return room.archived == showArchived && !room.isRequest
         }
@@ -284,7 +308,8 @@ final class AppModel {
     }
 
     func updateBadge() {
-        let n = rooms.filter { $0.isUnread && !$0.isMuted && !$0.archived && !$0.isRequest }.count
+        pruneHidden()
+        let n = rooms.filter { $0.isUnread && !$0.isMuted && !$0.archived && !$0.isRequest && !isHidden($0) }.count
         NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
     }
 

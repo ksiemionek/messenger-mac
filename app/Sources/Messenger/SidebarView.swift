@@ -5,6 +5,8 @@ struct SidebarView: View {
     @FocusState private var searchFocused: Bool
     /// dragged narrow: just avatars
     @State private var compact = false
+    /// the filter chips are being dragged sideways
+    @State private var chipsDragged = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,7 +28,9 @@ struct SidebarView: View {
             list
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < SidebarSnap.fullWidth - 40 } action: { narrow in
-            compact = narrow
+            // while the divider slides between the two widths: the header fades and the names give way
+            // to bare avatars, which stay put
+            withAnimation(.easeOut(duration: 0.18)) { compact = narrow }
             // the search field and tabs are hidden then, so a leftover filter couldn't be cleared
             if narrow { app.search = ""; app.unreadOnly = false; app.showRequests = false }
         }
@@ -34,25 +38,22 @@ struct SidebarView: View {
     }
 
     /// Tabs under the search field, like the phone app's: all chats, unread only, message requests.
+    /// When they don't fit they scroll sideways (trackpad, or dragged with the mouse) and fade out at
+    /// the edge that has more, instead of being cut off.
     private var tabs: some View {
-        HStack(spacing: 6) {
+        ChipStrip(dragged: $chipsDragged) {
             tab("Wszystkie", on: !app.unreadOnly && !app.showRequests) { app.unreadOnly = false; app.showRequests = false }
             tab("Nieprzeczytane", on: app.unreadOnly) { app.unreadOnly = true }
             if app.requestCount > 0 || app.showRequests {
                 tab("Prośby", count: app.requestCount, on: app.showRequests) { app.showRequests = true }
             }
-            Spacer(minLength: 0)
         }
-        // the chips keep their size; without this their total width became the sidebar's minimum,
-        // so it could no longer be dragged down to the avatar-only list
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .clipped()
-        .padding(.horizontal, 18)
         .padding(.bottom, 8)
     }
 
     private func tab(_ title: LocalizedStringKey, count: Int = 0, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        // a drag across the chips scrolls them; letting go over one mustn't also pick it
+        Button { if !chipsDragged { action() } } label: {
             HStack(spacing: 4) {
                 Text(title)
                 if count > 0 { Text("\(count)").foregroundStyle(on ? Color.accentColor.opacity(0.8) : .secondary) }
@@ -82,8 +83,8 @@ struct SidebarView: View {
             Spacer()
             Button { app.composingNew = true } label: {
                 // a bare icon like the phone app's, its right edge on the search field's right edge
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 19, weight: .medium))
+                ComposeGlyph()
+                    .frame(width: 22, height: 22)
                     .frame(height: 32)
                     .contentShape(Rectangle().inset(by: -6))
             }
@@ -135,6 +136,8 @@ struct SidebarView: View {
                             Button(room.isMuted ? "Włącz powiadomienia" : "Wycisz powiadomienia") {
                                 app.setMuted(room.roomId, !room.isMuted)
                             }
+                            Button("Ukryj czat") { app.hideChat(room) }
+                                .help("Czat wróci na listę po nowej wiadomości")
                             Divider()
                             if !room.isDm {
                                 Button("Opuść czat…") { app.leaveChat(room) }
@@ -210,7 +213,10 @@ struct RoomRow: View {
                         .offset(x: -3, y: 3)
                 }
             }
-            .frame(maxWidth: .infinity)
+            // pinned where it sits centred in the avatar strip (18 + 5 pt from the edge with the list's 6 pt
+            // inset), rather than centred in whatever width the sidebar has while it slides, so it doesn't drift
+            .padding(.leading, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 1)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
@@ -299,7 +305,7 @@ struct UpdateBanner: View {
                     case .downloading: Text("Pobieranie…").font(.system(size: 11)).foregroundStyle(.secondary)
                     case .installing: Text("Instalowanie…").font(.system(size: 11)).foregroundStyle(.secondary)
                     case .failed(let e): Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(2)
-                    default: Text("Masz \(updater.current)").font(.system(size: 11)).foregroundStyle(.secondary)
+                    default: EmptyView()
                     }
                 }
                 Spacer(minLength: 4)
@@ -317,6 +323,66 @@ struct UpdateBanner: View {
             .padding(.horizontal, 12).padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.secondary.opacity(0.12)))
             .padding(.horizontal, 18).padding(.bottom, 8)
+        }
+    }
+}
+
+
+/// A row of chips that scrolls sideways when it doesn't fit: with the trackpad, the mouse wheel, or
+/// by dragging it with the mouse. The edge with more chips past it fades out.
+struct ChipStrip<Content: View>: View {
+    @Binding var dragged: Bool
+    @ViewBuilder var content: Content
+    @State private var position = ScrollPosition(edge: .leading)
+    @State private var offset: CGFloat = 0
+    @State private var maxOffset: CGFloat = 0
+    @State private var dragStart: CGFloat?
+
+    private static var inset: CGFloat { 18 }
+    private static var fade: CGFloat { 22 }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) { content }
+        }
+        .contentMargins(.horizontal, Self.inset, for: .scrollContent)
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: [CGFloat].self) { geo in
+            [geo.contentOffset.x + geo.contentInsets.leading,
+             max(0, geo.contentSize.width + geo.contentInsets.leading + geo.contentInsets.trailing - geo.containerSize.width)]
+        } action: { _, v in
+            offset = v[0]
+            maxOffset = v[1]
+        }
+        .scrollDisabled(maxOffset <= 0)
+        .mask(edgeFade)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { g in
+                    guard maxOffset > 0 else { return }
+                    if dragStart == nil { dragStart = offset; dragged = true }
+                    let x = min(max((dragStart ?? 0) - g.translation.width, 0), maxOffset)
+                    position.scrollTo(x: x - Self.inset)
+                }
+                .onEnded { _ in
+                    dragStart = nil
+                    // the button under the pointer sees the mouse-up after this; clear the flag after it
+                    DispatchQueue.main.async { dragged = false }
+                }
+        )
+        .animation(.easeOut(duration: 0.15), value: offset > 1)
+        .animation(.easeOut(duration: 0.15), value: offset < maxOffset - 1)
+    }
+
+    /// opaque in the middle, fading to clear at an edge only while there's more to scroll that way
+    private var edgeFade: some View {
+        let left = offset > 1, right = offset < maxOffset - 1
+        return HStack(spacing: 0) {
+            LinearGradient(colors: [left ? .clear : .black, .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: Self.fade)
+            Color.black
+            LinearGradient(colors: [.black, right ? .clear : .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: Self.fade)
         }
     }
 }
