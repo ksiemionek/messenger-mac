@@ -358,3 +358,5 @@
 "Pokaż wszystkie wyniki" = "Show all results";
 "Brak linków w tym czacie" = "No links in this chat";
 "Zastosuj" = "Apply";
+"Zareagował(a) %@ na Twoją wiadomość" = "Reacted %@ to your message";
+"%@ zareagował(a) %@ na Twoją wiadomość" = "%@ reacted %@ to your message";

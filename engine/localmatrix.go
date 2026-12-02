@@ -277,6 +277,24 @@ func (lm *LocalMatrix) onNewEvent(ctx context.Context, e *StoredEvent) {
 		}
 		payload["sender_name"] = name
 		payload["preview"] = previewOf(e.Type, e.Content)
+	} else if e.Type == event.EventReaction.Type && e.Sender != meMXID {
+		// someone reacted to one of my messages: notified like a message ("Ala reacted 😍 to your message")
+		if t, _ := lm.store.GetEvent(ctx, e.RelTarget); t != nil && t.Sender == meMXID && !t.Redacted {
+			if key := reactionKey(e.Content); key != "" {
+				if room, err := lm.RoomSummary(ctx, e.RoomID); err == nil && room != nil {
+					payload["notify"] = room.MutedUntil < nowMS()
+					payload["room_name"] = room.Name
+					payload["is_dm"] = room.IsDM
+				}
+				name, _ := lm.store.GetProfile(ctx, e.Sender)
+				if nick := lm.store.RoomNicknames(ctx, e.RoomID)[e.Sender]; nick != "" {
+					name = nick
+				}
+				payload["sender_name"] = name
+				payload["reaction"] = key
+				payload["preview"] = "Zareagował(a) " + key + " na Twoją wiadomość"
+			}
+		}
 	}
 	lm.hub.Emit("event", payload)
 }

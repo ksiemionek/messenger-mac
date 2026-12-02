@@ -18,6 +18,8 @@ struct Room: Codable, Identifiable, Hashable {
     var myReadTs: Int64
     /// a message request waiting to be accepted
     var request: Bool?
+    /// the emoji when the latest activity is someone's reaction to one of my messages
+    var lastReaction: String?
 
     var id: String { roomId }
     var isRequest: Bool { request == true }
@@ -28,6 +30,13 @@ struct Room: Codable, Identifiable, Hashable {
 
     var previewLine: String {
         if lastPreview.isEmpty { return "" }
+        // like the phone app: "Ala reacted 😍 to your message"
+        if let r = lastReaction, !r.isEmpty {
+            // the name only in groups; in a one-to-one chat it's the row's title
+            let first = isDm ? "" : lastSender.split(separator: " ").first.map(String.init) ?? ""
+            return first.isEmpty ? String(localized: "Zareagował(a) \(r) na Twoją wiadomość")
+                                 : String(localized: "\(first) zareagował(a) \(r) na Twoją wiadomość")
+        }
         if lastFromMe { return String(localized: "Ty: \(loc(lastPreview))") }
         if !isDm, !lastSender.isEmpty {
             let first = lastSender.split(separator: " ").first.map(String.init) ?? lastSender

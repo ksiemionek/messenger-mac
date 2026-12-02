@@ -558,8 +558,15 @@ public sealed class AppModel : Observable
                 ScheduleRoomsReload();
                 if (_conversations.TryGetValue(roomId, out var c) && c.IsLoaded) c.HandleEvent(eventId);
                 if (data.Str("sender") is { } sender && _typing.TryGetValue(roomId, out var t) && t.Remove(sender)) Raise("Typing");
-                if (data.Bool("notify") == true && !(IsRoomVisible?.Invoke(roomId) ?? false))
-                    Notify?.Invoke(roomId, data.Str("room_name") ?? "", data.Str("sender_name") ?? "", data.Bool("is_dm") ?? true, data.Str("preview") ?? "");
+                if (data.Bool("notify") == true)
+                {
+                    var reaction = data.Str("reaction");
+                    if (!(IsRoomVisible?.Invoke(roomId) ?? false))
+                        Notify?.Invoke(roomId, data.Str("room_name") ?? "", data.Str("sender_name") ?? "", data.Bool("is_dm") ?? true,
+                            reaction != null ? Loc.F("Zareagował(a) %@ na Twoją wiadomość", reaction) : data.Str("preview") ?? "");
+                    // a reaction to my message in the chat being looked at is seen right away
+                    else if (reaction != null) MarkRead(roomId);
+                }
                 break;
             }
             case "room_changed":

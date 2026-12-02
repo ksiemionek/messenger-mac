@@ -27,7 +27,10 @@ type RoomSummary struct {
 	MutedUntil   int64     `json:"muted_until"`
 	Archived     bool      `json:"archived"`
 	MyReadTS     int64     `json:"my_read_ts"`
-	Request      bool      `json:"request,omitempty"`
+	// set when the latest activity is someone's reaction to one of my messages (the emoji); the
+	// preview then reads like the phone app's "Ala reacted 😍 to your message", by LastSender
+	LastReaction string `json:"last_reaction,omitempty"`
+	Request      bool   `json:"request,omitempty"`
 }
 
 const roomQuery = `
@@ -36,8 +39,13 @@ SELECT r.room_id, r.name, r.avatar, r.is_dm, r.created_ts, r.my_read_ts, r.marke
 	COALESCE((SELECT e.ts FROM lm_event e WHERE e.room_id=r.room_id AND e.rel_type='' AND e.type IN ('m.room.message','m.sticker') ORDER BY e.ts DESC, e.seq DESC LIMIT 1), 0),
 	COALESCE((SELECT e.event_id FROM lm_event e WHERE e.room_id=r.room_id AND e.rel_type='' AND e.type IN ('m.room.message','m.sticker') ORDER BY e.ts DESC, e.seq DESC LIMIT 1), ''),
 	(SELECT COUNT(*) FROM (SELECT 1 FROM lm_event e WHERE e.room_id=r.room_id AND e.rel_type='' AND e.type IN ('m.room.message','m.sticker')
-		AND e.sender<>'@me:local' AND e.redacted=0 AND e.ts>r.my_read_ts LIMIT 100)),
-	COALESCE((SELECT p.message_request FROM portal p WHERE p.mxid=r.room_id LIMIT 1), 0)
+		AND e.sender<>'@me:local' AND e.redacted=0 AND e.ts>r.my_read_ts LIMIT 100))
+	+ (SELECT COUNT(*) FROM (SELECT 1 FROM lm_event e JOIN lm_event t ON t.event_id=e.rel_target WHERE e.room_id=r.room_id
+		AND e.type='m.reaction' AND e.sender<>'@me:local' AND e.redacted=0 AND e.ts>r.my_read_ts AND t.sender='@me:local' AND t.redacted=0 LIMIT 100)),
+	COALESCE((SELECT p.message_request FROM portal p WHERE p.mxid=r.room_id LIMIT 1), 0),
+	COALESCE((SELECT e.event_id FROM lm_event e JOIN lm_event t ON t.event_id=e.rel_target WHERE e.room_id=r.room_id
+		AND e.type='m.reaction' AND e.sender<>'@me:local' AND e.redacted=0 AND t.sender='@me:local' AND t.redacted=0
+		ORDER BY e.ts DESC LIMIT 1), '')
 FROM lm_room r`
 
 func (lm *LocalMatrix) listRooms(ctx context.Context, where string, args ...any) ([]*RoomSummary, error) {
@@ -46,21 +54,22 @@ func (lm *LocalMatrix) listRooms(ctx context.Context, where string, args ...any)
 		return nil, err
 	}
 	type pending struct {
-		r      *RoomSummary
-		lastID id.EventID
+		r          *RoomSummary
+		lastID     id.EventID
+		reactionID id.EventID
 	}
 	var list []pending
 	for rows.Next() {
 		var r RoomSummary
 		var createdTS int64
-		var lastID string
+		var lastID, reactionID string
 		err = rows.Scan(&r.RoomID, &r.Name, &r.Avatar, &r.IsDM, &createdTS, &r.MyReadTS, &r.MarkedUnread, &r.MutedUntil, &r.Archived,
-			&r.MemberCount, &r.LastTS, &lastID, &r.Unread, &r.Request)
+			&r.MemberCount, &r.LastTS, &lastID, &r.Unread, &r.Request, &reactionID)
 		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		list = append(list, pending{&r, id.EventID(lastID)})
+		list = append(list, pending{&r, id.EventID(lastID), id.EventID(reactionID)})
 	}
 	rows.Close()
 	out := make([]*RoomSummary, 0, len(list))
@@ -104,9 +113,35 @@ func (lm *LocalMatrix) listRooms(ctx context.Context, where string, args ...any)
 				}
 			}
 		}
+		// a reaction to one of my messages newer than the last message stands in for it, like on the phone
+		if p.reactionID != "" {
+			if e, _ := lm.store.GetEvent(ctx, p.reactionID); e != nil && e.TS > r.LastTS {
+				if key := reactionKey(e.Content); key != "" {
+					r.LastTS = e.TS
+					r.LastFromMe = false
+					r.LastReaction = key
+					r.LastSender, _ = lm.store.GetProfile(ctx, e.Sender)
+					if nick := nicks[e.Sender]; nick != "" {
+						r.LastSender = nick
+					}
+					r.LastPreview = "Zareagował(a) " + key + " na Twoją wiadomość"
+				}
+			}
+		}
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// reactionKey is the emoji of a reaction event's content.
+func reactionKey(raw json.RawMessage) string {
+	var c struct {
+		RelatesTo struct {
+			Key string `json:"key"`
+		} `json:"m.relates_to"`
+	}
+	_ = json.Unmarshal(raw, &c)
+	return c.RelatesTo.Key
 }
 
 func (lm *LocalMatrix) Rooms(ctx context.Context) ([]*RoomSummary, error) {

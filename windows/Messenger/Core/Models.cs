@@ -15,6 +15,8 @@ public sealed class Room
     public long LastTs { get; set; }
     public string LastPreview { get; set; } = "";
     public string LastSender { get; set; } = "";
+    /// the emoji when the latest activity is someone's reaction to one of my messages
+    public string? LastReaction { get; set; }
     public bool LastFromMe { get; set; }
     public int Unread { get; set; }
     public bool MarkedUnread { get; set; }
@@ -36,6 +38,14 @@ public sealed class Room
         get
         {
             if (string.IsNullOrEmpty(LastPreview)) return "";
+            // like the phone app: "Ala reacted 😍 to your message"
+            if (!string.IsNullOrEmpty(LastReaction))
+            {
+                // the name only in groups; in a one-to-one chat it's the row's title
+                var name = IsDm ? "" : LastSender.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+                return name.Length == 0 ? Loc.F("Zareagował(a) %@ na Twoją wiadomość", LastReaction)
+                                        : Loc.F("%@ zareagował(a) %@ na Twoją wiadomość", name, LastReaction);
+            }
             if (LastFromMe) return Loc.F("Ty: %@", Loc.T(LastPreview));
             if (!IsDm && !string.IsNullOrEmpty(LastSender))
             {

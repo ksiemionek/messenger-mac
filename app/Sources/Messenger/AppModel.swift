@@ -373,14 +373,18 @@ final class AppModel {
             }
             if data["notify"] as? Bool == true {
                 let visible = NSApp.isActive && selectedRoomID == roomID && NSApp.keyWindow != nil
+                let reaction = data["reaction"] as? String
                 if !visible {
                     Notifier.shared.post(
                         roomID: roomID,
                         roomName: data["room_name"] as? String ?? "",
                         isDM: data["is_dm"] as? Bool ?? true,
                         sender: data["sender_name"] as? String ?? "",
-                        preview: data["preview"] as? String ?? ""
+                        preview: reaction.map { String(localized: "Zareagował(a) \($0) na Twoją wiadomość") } ?? data["preview"] as? String ?? ""
                     )
+                } else if reaction != nil {
+                    // a reaction to my message in the chat being looked at is seen right away
+                    markRead(roomID)
                 }
             }
         case "room_changed":

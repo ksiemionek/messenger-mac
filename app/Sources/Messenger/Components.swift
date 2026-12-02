@@ -197,34 +197,20 @@ struct VideoPlayerView: View {
     var durationMs: Int?
     @State private var model: VideoModel?
     @State private var hovering = false
-    @State private var leave: Task<Void, Never>?
 
     var body: some View {
         ZStack {
             if let model {
-                PlayerSurface(player: model.player)
+                // the controls stay up until the pointer leaves the video
+                PlayerSurface(player: model.player) { h in
+                    withAnimation(.easeOut(duration: h ? 0.15 : 0.2)) { hovering = h }
+                }
                 VideoControls(model: model, hovering: hovering, durationMs: durationMs)
             } else {
                 Color.black
             }
         }
         .contentShape(Rectangle())
-        // A leave is only acted on a moment later, and a move back in cancels it: a hover that blips off
-        // and on as the controls appear under the pointer would otherwise flash them.
-        .onContinuousHover { phase in
-            switch phase {
-            case .active:
-                leave?.cancel(); leave = nil
-                if !hovering { withAnimation(.easeOut(duration: 0.15)) { hovering = true } }
-            case .ended:
-                leave?.cancel()
-                leave = Task {
-                    try? await Task.sleep(for: .milliseconds(120))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.2)) { hovering = false }
-                }
-            }
-        }
         .onAppear { if model == nil { model = VideoModel(url: url) } }
         .onDisappear { model?.player.pause() }
     }
@@ -281,18 +267,23 @@ final class VideoModel {
 
 private struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
+    let onHover: (Bool) -> Void
     func makeNSView(context: Context) -> Surface {
         let view = Surface()
         view.playerLayer.player = player
         return view
     }
-    func updateNSView(_ nsView: Surface, context: Context) {}
+    func updateNSView(_ nsView: Surface, context: Context) { nsView.onHover = onHover }
 
     /// Just the picture: a bare player layer rather than AVPlayerView, which keeps tracking areas and a
-    /// cursor of its own that fight the SwiftUI hover above it (the controls flickered while playing).
-    /// Takes no clicks; the controls over it do.
+    /// cursor of its own that fight the hover. Takes no clicks; the controls over it do.
+    /// Tells whether the pointer is over the video with a tracking area of its own spanning the whole
+    /// frame: unlike SwiftUI's hover, it doesn't count moving onto the controls above as leaving, so the
+    /// controls go away only once the pointer is off the video.
     final class Surface: NSView {
         let playerLayer = AVPlayerLayer()
+        var onHover: (Bool) -> Void = { _ in }
+        private var inside = false
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
@@ -307,6 +298,29 @@ private struct PlayerSurface: NSViewRepresentable {
             CATransaction.commit()
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+            // the list scrolled the video under (or away from) a pointer that stayed put
+            DispatchQueue.main.async { [weak self] in self?.check() }
+        }
+        override func mouseEntered(with event: NSEvent) { set(true) }
+        override func mouseMoved(with event: NSEvent) { set(true) }
+        override func mouseExited(with event: NSEvent) { check() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { set(false) } }
+
+        private func check() {
+            guard let window else { return set(false) }
+            set(bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+        }
+        private func set(_ on: Bool) {
+            guard on != inside else { return }
+            inside = on
+            onHover(on)
+        }
     }
 }
 

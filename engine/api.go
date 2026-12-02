@@ -586,13 +586,17 @@ func (e *Engine) handleRead(w http.ResponseWriter, r *http.Request) {
 	}
 	last := evts[0]
 	needRemote := last.TS > room.MyReadTS || room.MarkedUnread
-	_ = e.store.SetMyRead(ctx, roomID, last.TS)
+	// up to the last message, or a newer reaction to one of mine, so that reads too
+	_ = e.store.SetMyRead(ctx, roomID, max(last.TS, room.LastTS))
 	e.lm.hub.Emit("room_changed", map[string]any{"room_id": roomID})
 	if needRemote && last.Sender != meMXID {
 		rc := &event.Event{
 			Sender: meMXID,
 			Type:   event.EphemeralEventReceipt,
 			RoomID: roomID,
+			// the bridge routes receipts (and typing) only when marked as ephemeral; without it they were
+			// dropped silently, so the other side saw a message as read only once a reply implied it
+			Mautrix: event.MautrixInfo{EventSource: event.SourceEphemeral},
 			Content: event.Content{Parsed: &event.ReceiptEventContent{
 				last.EventID: {event.ReceiptTypeRead: {meMXID: {Timestamp: time.Now()}}},
 			}},
@@ -623,6 +627,7 @@ func (e *Engine) handleTyping(w http.ResponseWriter, r *http.Request) {
 	}
 	evt := &event.Event{
 		Sender: meMXID, Type: event.EphemeralEventTyping, RoomID: roomParam(r),
+		Mautrix: event.MautrixInfo{EventSource: event.SourceEphemeral},
 		Content: event.Content{Parsed: &event.TypingEventContent{UserIDs: users}},
 	}
 	go e.br.QueueMatrixEvent(e.br.BackgroundCtx, evt)

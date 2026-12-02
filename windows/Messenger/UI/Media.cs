@@ -172,7 +172,7 @@ public sealed class VideoView : Panel
     long _timeMs, _lengthMs;
     double _vol = 1;
     double? _pendingSeek;
-    IDisposable? _leave, _volAnim;
+    IDisposable? _volAnim;
 
     static readonly IBrush Shade = new SolidColorBrush(Colors.Black, 0.55);
 
@@ -239,10 +239,11 @@ public sealed class VideoView : Panel
         this.OnTap(Toggle);
         if (!loopMuted)
         {
-            // a leave is acted on a moment later and a move back in cancels it, so the controls don't flash
+            // the controls stay up until the pointer is off the video: a leave that still finds it inside
+            // (moving onto the controls) doesn't count
             PointerEntered += (_, _) => SetHover(true);
-            PointerMoved += (_, _) => { if (!_hover || _leave != null) SetHover(true); };
-            PointerExited += (_, _) => { _leave?.Dispose(); _leave = K.After(120, () => { _leave = null; SetHover(false); }); };
+            PointerMoved += (_, _) => { if (!_hover) SetHover(true); };
+            PointerExited += (_, e) => { if (!new Rect(Bounds.Size).Contains(e.GetPosition(this))) SetHover(false); };
         }
         ContextRequested += (_, _) =>
         {
@@ -268,7 +269,6 @@ public sealed class VideoView : Panel
 
     void SetHover(bool on)
     {
-        _leave?.Dispose(); _leave = null;
         if (_hover == on) return;
         _hover = on;
         if (!on && _volumeOpen) OpenVolume(false);

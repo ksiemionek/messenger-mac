@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS lm_event (
 );
 CREATE INDEX IF NOT EXISTS lm_event_room_ts ON lm_event(room_id, ts);
 CREATE INDEX IF NOT EXISTS lm_event_rel ON lm_event(rel_target);
+-- the chat list looks up the newest reaction in each room
+CREATE INDEX IF NOT EXISTS lm_event_reaction ON lm_event(room_id, ts) WHERE type='m.reaction';
 CREATE TABLE IF NOT EXISTS lm_receipt (
 	room_id  TEXT NOT NULL,
 	user_id  TEXT NOT NULL,
