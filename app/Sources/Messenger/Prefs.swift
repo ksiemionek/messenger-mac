@@ -270,6 +270,12 @@ private struct GeneralSettings: View {
                 Text("Bardzo duży").tag(1.3)
             }
             Toggle("Zamieniaj emotikony na emoji, np. :( → 🙁", isOn: $emoticons)
+            Section {
+                Button("Załaduj ponownie wszystkie czaty") { Task { await app.reloadAllChats() } }
+            } footer: {
+                Text("Pobiera od nowa listę czatów i wiadomości, np. gdy czat wyświetla się pusty.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Konto") {
                 if let user = app.status?.user {
                     LabeledContent("Zalogowano jako", value: user.name)

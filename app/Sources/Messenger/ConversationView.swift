@@ -13,6 +13,10 @@ struct ConversationView: View {
     /// the scroll-to-bottom button; follows atBottom only after a short wait, so it doesn't flash while
     /// a new message pushes the bottom out of view for the moment it takes the list to scroll after it
     @State private var showJump = false
+    /// rows the lazy list has on screen, kept outside SwiftUI's state so counting them redraws nothing
+    @State private var drawnRows = RowTally()
+    /// bumped to throw the message list away and build it again
+    @State private var listGeneration = 0
     @State private var showInfo = false
     /// whether the chat is narrowed to make room for the info panel
     @State private var infoInset = false
@@ -257,6 +261,8 @@ struct ConversationView: View {
                                    timeAbove: needsSeparator(i))
                             .equatable()
                             .id(msg.eventId)
+                            .onAppear { drawnRows.ids.insert(msg.eventId) }
+                            .onDisappear { drawnRows.ids.remove(msg.eventId) }
                     }
                     let typers = app.typingNames(in: room.roomId)
                     if !typers.isEmpty {
@@ -275,7 +281,23 @@ struct ConversationView: View {
                 // the same 18-pt lane as the chat list; messages end where it starts
                 .thinScrollBar(lane: MessageRow.trailingLane)
             }
+            .id(listGeneration)
             .defaultScrollAnchor(.bottom)
+            // Now and then a chat opened with its messages loaded but none on screen: the list sat in blank
+            // space the lazy stack hadn't drawn, until another chat was opened and this one again. Not
+            // reproduced, so this notices it instead: nothing drawn shortly after loading takes the list to
+            // the bottom, and if that doesn't help it's built again, like reopening the chat does.
+            .task(id: "\(conv.isLoaded)-\(listGeneration)") {
+                guard conv.isLoaded else { return }
+                do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+                guard !conv.messages.isEmpty, drawnRows.ids.isEmpty else { return }
+                var tx = Transaction(); tx.disablesAnimations = true
+                withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard !conv.messages.isEmpty, drawnRows.ids.isEmpty, listGeneration < 3 else { return }
+                drawnRows.ids.removeAll()
+                listGeneration += 1
+            }
             // a list resting at the bottom stays there as messages come in, rows grow or the composer's
             // glass appears, without scrolling to catch up; scrolled up to read, it stays put
             .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
@@ -834,4 +856,10 @@ struct PanelGlass: View {
         tx.disablesAnimations = true
         withTransaction(tx) { set(from + (to - from) * eased) }
     }
+}
+
+
+/// Which message rows are on screen; a plain class so updating it doesn't redraw the conversation.
+final class RowTally {
+    var ids = Set<String>()
 }

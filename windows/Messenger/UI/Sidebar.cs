@@ -190,11 +190,22 @@ public sealed class Sidebar : DockPanel
     sealed record SectionHeader(bool Searching);
     sealed record EmptyState(string? Text, bool Loading);
 
+    string? _firstRoom;
+
     void Sync()
     {
         var want = new List<object>();
         var rooms = _app.FilteredRooms;
         want.AddRange(rooms);
+        // the open chat jumping to the top (a message sent or received in it) takes the list up with it,
+        // so it doesn't vanish above a scrolled list
+        var first = rooms.FirstOrDefault()?.RoomId;
+        if (first != null && _firstRoom != null && first != _firstRoom && first == _app.SelectedRoomId && _scroll.Offset.Y > 0)
+        {
+            var from = _scroll.Offset.Y;
+            Anim.Run(300, t => _scroll.Offset = new Vector(0, from * (1 - Anim.EaseInOut(t))));
+        }
+        _firstRoom = first;
         var q = _app.Search.Trim();
         if (!Compact && q.Length >= 2)
         {

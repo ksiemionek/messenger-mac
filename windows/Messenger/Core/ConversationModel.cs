@@ -69,14 +69,34 @@ public sealed class ConversationModel : Observable
 
     public string Path => $"/api/rooms/{RoomId}";
 
+    /// Loads the messages if they aren't. A load that fails (the engine busy or still starting) is
+    /// tried again for a while rather than left to the next event, which in a quiet chat may never
+    /// come: the chat showed up empty until opened a second time.
     public void Activate()
     {
-        if (!IsLoaded) _ = Reload();
+        if (IsLoaded || _loadCts != null) return;
+        var cts = _loadCts = new();
+        _ = LoadWithRetry(cts);
+    }
+
+    CancellationTokenSource? _loadCts;
+
+    async Task LoadWithRetry(CancellationTokenSource cts)
+    {
+        for (var attempt = 0; attempt < 20 && !cts.IsCancellationRequested; attempt++)
+        {
+            await Reload();
+            if (IsLoaded || cts.IsCancellationRequested) break;
+            try { await Task.Delay(Math.Min(250 * (attempt + 1), 2000), cts.Token); } catch (OperationCanceledException) { break; }
+        }
+        if (_loadCts == cts) _loadCts = null;
     }
 
     /// Drops the loaded messages to save memory; Activate() loads them again.
     public void ReleaseMessages()
     {
+        _loadCts?.Cancel();
+        _loadCts = null;
         _reloadCts?.Cancel();
         _receiptsCts?.Cancel();
         Messages = new();

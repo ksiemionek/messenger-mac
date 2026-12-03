@@ -364,3 +364,5 @@
 "Wyświetlona przez: wszyscy" = "Seen by everyone";
 "Wyświetlona przez: %@" = "Seen by %@";
 "%@ i %@" = "%@ and %@";
+"Załaduj ponownie wszystkie czaty" = "Reload all chats";
+"Pobiera od nowa listę czatów i wiadomości, np. gdy czat wyświetla się pusty." = "Fetches the chat list and messages again, e.g. when a chat shows up empty.";

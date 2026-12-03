@@ -247,6 +247,15 @@ public sealed class AppModel : Observable
         _recentRooms.RemoveRange(KeptConversations, _recentRooms.Count - KeptConversations);
     }
 
+    /// Settings → "Reload all chats": the chat list and every chat's messages are read again from the
+    /// engine; the open chat reloads right away, the others when next opened.
+    public async Task ReloadAllChats()
+    {
+        foreach (var c in _conversations.Values) c.ReleaseMessages();
+        await ReloadRooms();
+        if (SelectedRoomId is { } id && _conversations.TryGetValue(id, out var open)) open.Activate();
+    }
+
     public ConversationModel Conversation(string roomId)
     {
         if (_conversations.TryGetValue(roomId, out var c)) return c;

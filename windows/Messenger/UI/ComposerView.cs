@@ -71,7 +71,7 @@ public sealed class ComposerView : Border
         fieldRow.Children.Add(smileyButton.Dock(Avalonia.Controls.Dock.Right).Margin(6, 0, 0, 0));
         fieldRow.Children.Add(_input);
         _field.Child = fieldRow;
-        _field.Padding = new Thickness(16, 0, 6.7, 0);
+        _field.Padding = new Thickness(14, 0, 6.7, 0);
         _field.MinHeight = FieldHeight;
         _field.CornerRadius = new CornerRadius(FieldHeight / 2);
         _field.OnTap(() => _input.Focus());

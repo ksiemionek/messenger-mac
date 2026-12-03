@@ -198,7 +198,7 @@ struct ComposerView: View {
                 .foregroundStyle(tint)
                 .help("Emoji, naklejki i GIF-y")
             }
-            .padding(.leading, 16).padding(.trailing, 6.7)
+            .padding(.leading, 14).padding(.trailing, 6.7)
             .frame(minHeight: h)
             .background(RoundedRectangle(cornerRadius: h / 2, style: .continuous).fill(theme.inputFill(scheme)))
 

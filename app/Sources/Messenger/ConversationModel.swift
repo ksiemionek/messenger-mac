@@ -37,12 +37,27 @@ final class ConversationModel {
 
     var path: String { "/api/rooms/\(roomID)" }
 
+    /// Loads the messages if they aren't. A load that fails (the engine busy or still starting) is
+    /// tried again for a while rather than left to the next event, which in a quiet chat may never
+    /// come: the chat showed up empty until opened a second time.
     func activate() {
-        if !isLoaded { Task { await reload() } }
+        guard !isLoaded, loadTask == nil else { return }
+        loadTask = Task { [weak self] in
+            for attempt in 0..<20 {
+                guard let self, !Task.isCancelled else { return }
+                await self.reload()
+                if self.isLoaded { break }
+                try? await Task.sleep(for: .milliseconds(min(250 * (attempt + 1), 2000)))
+            }
+            self?.loadTask = nil
+        }
     }
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     /// Drops the loaded messages to save memory; `activate()` loads them again.
     func releaseMessages() {
+        loadTask?.cancel()
+        loadTask = nil
         reloadTask?.cancel()
         receiptsTask?.cancel()
         messages = []

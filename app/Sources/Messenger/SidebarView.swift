@@ -117,6 +117,7 @@ struct SidebarView: View {
     /// A plain scroll view rather than a List: a List row gets the system's blue context-menu outline,
     /// which doesn't line up with the row's own rounded highlight.
     private var list: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(app.filteredRooms) { room in
@@ -176,6 +177,13 @@ struct SidebarView: View {
         }
         // in the avatar column a scroll bar would take room on one side and push the avatars off-centre
         .scrollIndicators(compact ? .never : .automatic)
+        // the open chat jumping to the top (a message sent or received in it) takes the list up with it,
+        // so it doesn't vanish above a scrolled list
+        .onChange(of: app.filteredRooms.first?.roomId) { old, new in
+            guard let new, old != new, new == app.selectedRoomID else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(new, anchor: .top) }
+        }
+        }
     }
 
     private var searchShortcut: some View {
