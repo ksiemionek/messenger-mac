@@ -388,7 +388,21 @@ final class ConversationModel {
         guard index < messages.count else { return [] }
         let msg = messages[index]
         let nextTS = index + 1 < messages.count ? messages[index + 1].ts : Int64.max
-        return effectiveReceipts.filter { $0.ts >= msg.ts && $0.ts < nextTS }
+        return effectiveReceipts.filter { $0.ts >= msg.ts && $0.ts < nextTS }.sorted { $0.ts < $1.ts }
+    }
+
+    /// Everyone but the sender whose read position is at or after this message, earliest reader first
+    /// (shown when the message is clicked, like the phone's "Seen by").
+    func seenBy(_ index: Int) -> [ReadReceipt] {
+        guard index < messages.count else { return [] }
+        let msg = messages[index]
+        var seen = effectiveReceipts.filter { $0.ts >= msg.ts && $0.userId != msg.sender && !$0.userId.hasPrefix("@me:") }
+        // whoever wrote after it has seen it too, receipt or not
+        var ids = Set(seen.map(\.userId))
+        for m in messages[(index + 1)...] where !m.fromMe && !m.isSystem && m.sender != msg.sender && ids.insert(m.sender).inserted {
+            seen.append(ReadReceipt(userId: m.sender, ts: m.ts, name: m.senderName, avatar: m.senderAvatar))
+        }
+        return seen.sorted { $0.ts < $1.ts }
     }
 
     @ObservationIgnored private var receiptsCache: (key: String, value: [ReadReceipt])?

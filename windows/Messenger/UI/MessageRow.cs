@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
+using Avalonia.Threading;
 using FluentIcons.Common;
 
 namespace Messenger.UI;
@@ -21,10 +22,12 @@ public sealed record MessageLayout(bool FirstInGroup, bool LastInGroup, bool Sho
 }
 
 /// What one row of the message list shows; rows are rebuilt only when this changes.
-public sealed record MessageItem(Message Msg, string Fingerprint, MessageLayout Layout, bool ShowTime, bool Highlighted, ChatTheme Theme, bool IsGroup, double TextScale)
+public sealed record MessageItem(Message Msg, string Fingerprint, MessageLayout Layout, bool ShowTime, bool Highlighted, ChatTheme Theme, bool IsGroup, double TextScale,
+    List<ReadReceipt>? SeenBy = null, int SeenTotal = 1, bool TimeAbove = false)
 {
     public bool Same(MessageItem o) => Fingerprint == o.Fingerprint && Layout.Same(o.Layout) && ShowTime == o.ShowTime
-        && Highlighted == o.Highlighted && Theme.Equals(o.Theme) && IsGroup == o.IsGroup && TextScale == o.TextScale;
+        && Highlighted == o.Highlighted && Theme.Equals(o.Theme) && IsGroup == o.IsGroup && TextScale == o.TextScale
+        && TimeAbove == o.TimeAbove && (SeenBy == null) == (o.SeenBy == null) && (SeenBy == null || SeenBy.Select(r => r.UserId).SequenceEqual(o.SeenBy!.Select(r => r.UserId)));
 }
 
 /// Places a message's parts: avatar, the quoted message, the bubble and its hover actions.
@@ -214,7 +217,7 @@ public sealed class MessageRow : StackPanel
     void BuildSystem()
     {
         Margin = new Thickness(0, 6);
-        if (_item.ShowTime) Children.Add(FadeIn(K.Text(TimeFormat.Separator(Msg.Date), 11, fg: MetaB).Center().Margin(0, 6, 0, 0)));
+        if (_item.ShowTime && !_item.TimeAbove) Children.Add(FadeIn(K.Text(TimeFormat.Separator(Msg.Date), 11, fg: MetaB).Center().Margin(0, 6, 0, 0)));
         var t = K.Text(Msg.Body, 12 * Scale, fg: MetaB, wrap: true, lines: 0);
         t.TextAlignment = TextAlignment.Center;
         t.HorizontalAlignment = HorizontalAlignment.Center;
@@ -232,7 +235,7 @@ public sealed class MessageRow : StackPanel
     {
         var L = _item.Layout;
         Margin = new Thickness(0, L.FirstInGroup ? 10 : 2, 0, 0);
-        if (_item.ShowTime)
+        if (_item.ShowTime && !_item.TimeAbove)
         {
             var text = Msg.Edited ? Loc.F("Wiadomość edytowana · %@", TimeFormat.Separator(Msg.Date)) : TimeFormat.Separator(Msg.Date);
             Children.Add(FadeIn(K.Text(text, 11, fg: MetaB).Center().Margin(0, 10, 0, 4)));
@@ -252,7 +255,10 @@ public sealed class MessageRow : StackPanel
             bubble.Children.Add(pill);
         }
         bubble.RenderTransformOrigin = new RelativePoint(Msg.FromMe ? 1 : 0, 0.5, RelativeUnit.Relative);
-        content.OnTap(() => _view.ToggleTime(Msg.EventId));
+        OnBubbleClick(content);
+        // a clicked message dims a little while its time and "seen by" show
+        if (_item.ShowTime && !_item.Highlighted)
+            content.AttachedToVisualTree += (_, _) => Anim.Run(180, t => content.Opacity = 1 - 0.2 * Anim.EaseOut(t));
         content.ContextRequested += (_, e) => { content.ContextMenu = MenuFor(); };
         BubbleControl = bubble;
         line.Bubble = bubble;
@@ -260,9 +266,38 @@ public sealed class MessageRow : StackPanel
         line.Actions = _actions;
         line.Add(line.Quote); line.Add(line.Avatar); line.Add(_actions); line.Add(bubble);
         Children.Add(line);
+        // like the phone app: the words go between the bubble and its receipts
+        if (_item.SeenBy is { } seen) AddSeenLine(seen);
         AddFooter();
         this.OnHover(h => SetActionsVisible(h || _pickerOpen));
         if (_item.Highlighted) Pop(bubble);
+    }
+
+    /// One click shows the time and "seen by"; a double click only reacts with the first of the quick
+    /// reactions, like a double tap on the phone. So a single click waits out the double-click time
+    /// before it counts, and the second click of a double click cancels it.
+    void OnBubbleClick(Control content)
+    {
+        IDisposable? pending = null;
+        var pressed = false;
+        content.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(content).Properties.IsLeftButtonPressed) return;
+            pressed = e.ClickCount == 1;
+            if (e.ClickCount != 2) return;
+            pending?.Dispose(); pending = null;
+            if (!Msg.Deleted && Prefs.QuickReactions.FirstOrDefault() is { } first) _conv.React(Msg, first);
+        };
+        content.PointerReleased += (_, e) =>
+        {
+            if (!pressed || e.InitialPressMouseButton != MouseButton.Left) return;
+            pressed = false;
+            if (!new Rect(content.Bounds.Size).Contains(e.GetPosition(content))) return;
+            var wait = Application.Current?.PlatformSettings?.GetDoubleTapTime(PointerType.Mouse) ?? TimeSpan.FromMilliseconds(500);
+            pending?.Dispose();
+            pending = DispatcherTimer.RunOnce(() => { pending = null; _view.ToggleTime(Msg.EventId); }, wait);
+        };
+        content.PointerCaptureLost += (_, _) => pressed = false;
     }
 
     static void Pop(Control bubble)
@@ -590,7 +625,9 @@ public sealed class MessageRow : StackPanel
         var L = _item.Layout;
         var edited = Msg.Edited && !Msg.Deleted;
         var failed = Msg.Status == "failed";
-        if (!(edited || failed || L.ShowStatus || L.Readers.Count > 0)) return;
+        // while "seen by" shows under it, its own row of pictures replaces the receipts
+        var shown = L.Readers;
+        if (!(edited || failed || L.ShowStatus || shown.Count > 0)) return;
         var words = K.H(4);
         if (edited) words.Children.Add(K.Text(Loc.T("Edytowano"), 10.5, fg: MetaB));
         if (failed)
@@ -602,21 +639,59 @@ public sealed class MessageRow : StackPanel
         else if (L.ShowStatus && L.Readers.Count == 0)
             words.Children.Add(K.Text(Loc.T(Msg.Status == "sending" ? "Wysyłanie…" : "Wysłano"), 10.5, fg: MetaB));
         // like the phone app: the words line up with the bubble's text, not its rounded edge
-        var inset = Msg.FromMe && L.Readers.Count > 0 ? 0 : 12;
+        var inset = Msg.FromMe && shown.Count > 0 ? 0 : 12;
         words.Margin = Msg.FromMe ? new Thickness(0, 0, inset, 0) : new Thickness(inset, 0, 0, 0);
         var readers = K.H(4);
-        foreach (var r in L.Readers.Take(5))
+        // the same pictures, order and limit as the "seen by" row, so clicking only adds the words
+        foreach (var r in shown.Take(MaxSeenAvatars))
         {
             var a = new Avatar(r.Avatar, r.Name, 14);
             ToolTip.SetTip(a, Loc.F("Wyświetlone przez: %@", r.Name));
             readers.Children.Add(a);
         }
+        if (shown.Count > MaxSeenAvatars) readers.Children.Add(K.Text($"+{shown.Count - MaxSeenAvatars}", 10.5, FontWeight.SemiBold, MetaB).VCenter());
+        readers.Background = Brushes.Transparent;
+        readers.OnTap(() => _view.ToggleTime(Msg.EventId));
         var row = new DockPanel { Margin = new Thickness(Msg.FromMe ? 0 : 48, 1, MessageLine.Lane, 0) };
         // read receipts always sit at the right edge, whoever sent the message
         row.Children.Add(readers.Dock(Avalonia.Controls.Dock.Right).VCenter());
-        if (Msg.FromMe) { words.HorizontalAlignment = HorizontalAlignment.Right; words.Margin = new Thickness(0, 0, inset + (L.Readers.Count > 0 ? 4 : 0), 0); }
+        if (Msg.FromMe) { words.HorizontalAlignment = HorizontalAlignment.Right; words.Margin = new Thickness(0, 0, inset + (shown.Count > 0 ? 4 : 0), 0); }
         row.Children.Add(words.VCenter());
         Children.Add(row);
+    }
+
+    /// Under a clicked message (anyone's, always at the right edge by the receipts), like the phone app: "Seen" in a chat with one person;
+    /// in a group "Seen by everyone" or the first few names. Pictures stay in the receipts row only.
+    /// most pictures in a row of readers before the rest becomes "+N"
+    const int MaxSeenAvatars = 8;
+
+    void AddSeenLine(List<ReadReceipt> seen)
+    {
+        const int maxNames = 3;
+        // nothing to add when nobody else has seen it: the last one of mine already says "Sent" under it,
+        // and an empty line would only push that word away
+        if (seen.Count == 0 && (!Msg.FromMe || _item.Layout.ShowStatus)) return;
+        var box = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(80, 2, MessageLine.Lane + 12, 0) };
+        if (seen.Count == 0)
+            box.Children.Add(K.Text(Loc.T(Msg.Status == "sending" ? "Wysyłanie…" : "Wysłano"), 10.5, fg: MetaB).Hug());
+        else if (!_item.IsGroup)
+            box.Children.Add(K.Text(Loc.T("Wyświetlono"), 10.5, fg: Theme.Accent.Brush()).Hug());
+        else
+        {
+            var names = seen.Select(r => _conv.DisplayName(r.UserId, r.Name)).ToList();
+            var text = seen.Count >= _item.SeenTotal ? Loc.T("Wyświetlona przez: wszyscy") : Loc.F("Wyświetlona przez: %@", NameList(names, maxNames));
+            box.Children.Add(new TextBlock { Text = text, FontSize = 10.5, Foreground = MetaB, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Right });
+        }
+        Children.Add(FadeIn(box));
+    }
+
+    /// "A, B i C"; past `max` names the rest becomes a count: "A, B, C +12".
+    static string NameList(List<string> names, int max)
+    {
+        var first = names.Select(n => n.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? n).ToList();
+        if (first.Count > max) return string.Join(", ", first.Take(max)) + $" +{first.Count - max}";
+        if (first.Count <= 1) return first.FirstOrDefault() ?? "";
+        return Loc.F("%@ i %@", string.Join(", ", first.SkipLast(1)), first[^1]);
     }
 
     /// keeps theme gradients lined up with the visible chat
@@ -674,6 +749,8 @@ public sealed class AspectFill : Border
 /// Stand-in for an attachment the engine couldn't download; lets the user fetch it again from Messenger.
 public sealed class FailedMediaView : Border
 {
+    static readonly HashSet<string> AutoTried = [];
+
     public FailedMediaView(Message msg, ConversationModel conv, double scale)
     {
         var fg = Th.SecondaryB;
@@ -684,20 +761,26 @@ public sealed class FailedMediaView : Border
         var label = K.Text(Loc.T("Pobierz ponownie"), 11, FontWeight.SemiBold, fg);
         var retry = new IconButton(K.H(5, spinner.VCenter(), icon.VCenter(), label.VCenter()));
         var loading = false;
-        retry.Action = async () =>
+        async Task Fetch(bool quietly)
         {
             if (loading) return;
             loading = true;
             spinner.IsVisible = true; icon.IsVisible = false; label.Text = Loc.T("Pobieranie…"); error.IsVisible = false;
             try { await Engine.Shared.Post(conv.Path + "/refetch", new { event_id = msg.EventId }, 90); }
-            catch (Exception e)
+            catch (Exception e) when (!quietly)
             {
                 error.Text = Loc.F("Messenger nie oddał tego załącznika (%@). Na telefonie powinien być widoczny.", e.Message);
                 error.IsVisible = true;
             }
+            catch { }
             loading = false;
             spinner.IsVisible = false; icon.IsVisible = true; label.Text = Loc.T("Pobierz ponownie");
-        };
+        }
+        retry.Action = () => Fetch(false);
+        // Attachments mostly fail while catching up after sleep, before the encrypted connection is back;
+        // by the time one is on screen it can usually be fetched, so try once on our own (once per message
+        // per launch, so a lasting failure doesn't loop)
+        AttachedToVisualTree += (_, _) => { if (AutoTried.Add(msg.EventId)) _ = Fetch(true); };
         var v = K.V(6, K.H(6, K.Icon(Symbol.Attach, 15, fg).VCenter(), K.Text(Loc.T("Nie udało się pobrać załącznika"), 14 * scale, fg: fg).VCenter()), error, retry);
         var dash = new Rectangle { Stroke = Palette.SecondaryFill(Th.Dark, 0.4).Brush(), StrokeThickness = 1, StrokeDashArray = [4, 3], RadiusX = 16, RadiusY = 16, IsHitTestVisible = false };
         Child = K.Stack(dash, v.Margin(12, 8));
@@ -747,4 +830,9 @@ public sealed class OverlayPanel : Panel
         }
         return final;
     }
+}
+
+static class SeenText
+{
+    public static TextBlock Hug(this TextBlock t) { t.HorizontalAlignment = HorizontalAlignment.Right; return t; }
 }

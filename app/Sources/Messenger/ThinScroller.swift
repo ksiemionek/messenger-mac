@@ -59,17 +59,56 @@ final class ThinScroller: NSScroller {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        alphaValue = 0
+        setAlpha(0)
+    }
+
+    /// Only this class shows and hides itself: AppKit also flashes an overlay scroller whenever the
+    /// content changes size (a clicked message unfolding, say), which brought the bar up for no reason.
+    private var ownAlpha = false
+    override var alphaValue: CGFloat {
+        get { super.alphaValue }
+        set { if ownAlpha { super.alphaValue = newValue } }
+    }
+    private func setAlpha(_ a: CGFloat, duration: TimeInterval = 0) {
+        ownAlpha = true
+        defer { ownAlpha = false }
+        if duration > 0 {
+            NSAnimationContext.runAnimationGroup { $0.duration = duration; animator().alphaValue = a }
+        } else {
+            alphaValue = a
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
+    }
+
+    /// until when a scroll counts as the user's own (the wheel or trackpad, momentum included)
+    private var userScrollUntil = Date.distantPast
+    private var wheelMonitor: Any?
 
     func watch(_ scroll: NSScrollView) {
         let clip = scroll.contentView
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reveal() }
+            MainActor.assumeIsolated { self?.scrolled() }
         }
+        // Shows only for the user's own scrolling: the list jumping to a message just sent (or to a search
+        // hit) is the app's doing, and a bar flashing up and sliding along with it looked out of place.
+        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak scroll] e in
+            if let self, let scroll, e.window === scroll.window,
+               scroll.bounds.contains(scroll.convert(e.locationInWindow, from: nil)) {
+                self.userScrollUntil = Date().addingTimeInterval(0.3)
+            }
+            return e
+        }
+    }
+
+    private var tracking = false
+
+    private func scrolled() {
+        if tracking || hovering || Date() < userScrollUntil { reveal() } else { placeKnob() }
     }
 
     // the scroll view tiles its scroller narrower and a few points in from the edge; span the whole lane
@@ -121,12 +160,12 @@ final class ThinScroller: NSScroller {
         placeKnob()
         hideWork?.cancel()
         if alphaValue < 1 {
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.12; animator().alphaValue = 1 }
+            setAlpha(1, duration: 0.12)
         }
         guard !hovering else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.hovering else { return }
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.3; self.animator().alphaValue = 0 }
+            self.setAlpha(0, duration: 0.3)
         }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
@@ -171,6 +210,9 @@ final class ThinScroller: NSScroller {
             timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
             eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure)
         else { return super.mouseDown(with: event) }
+        // dragging the knob shows it the whole way (the system's tracking loop returns on release)
+        tracking = true
+        defer { tracking = false; reveal() }
         super.mouseDown(with: moved)
     }
 

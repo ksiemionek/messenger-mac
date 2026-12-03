@@ -203,9 +203,6 @@ struct ConversationView: View {
             .foregroundStyle(theme.titleBarTint ?? theme.accent)
             .keyboardShortcut("f", modifiers: [.command, .shift])
             .help("Szukaj w rozmowie (⇧⌘F)")
-            if room.isMuted {
-                Image(systemName: "bell.slash.fill").foregroundStyle(.secondary).help("Powiadomienia wyciszone")
-            }
             Button(action: toggleInfo) {
                 Image(systemName: "info.circle").font(.system(size: 18, weight: .medium))
                     .frame(height: 30).contentShape(Rectangle().inset(by: -6))
@@ -252,16 +249,12 @@ struct ConversationView: View {
                                    onOpenImage: { app.viewerImage = $0 },
                                    onJump: { target in jump(to: target, proxy: proxy) },
                                    showTime: timeShown == msg.eventId,
-                                   onToggleTime: {
-                                       // no animated height change: a lazy list anchored to the bottom
-                                       // re-lays out every row above it on each animation frame, which
-                                       // stutters; the row grows at once and the time fades in by itself
-                                       var tx = Transaction(); tx.disablesAnimations = true
-                                       withTransaction(tx) {
-                                           timeShown = timeShown == msg.eventId ? nil : msg.eventId
-                                       }
-                                   },
-                                   highlighted: highlighted == msg.eventId)
+                                   onToggleTime: { toggleTime(msg.eventId) },
+                                   highlighted: highlighted == msg.eventId,
+                                   seenBy: timeShown == msg.eventId && !msg.isSystem ? conv.seenBy(i) : nil,
+                                   // everyone but me, and but the sender too when it isn't me
+                                   seenTotal: max((conv.members.isEmpty ? room.memberCount : conv.members.count) - (msg.fromMe ? 1 : 2), 1),
+                                   timeAbove: needsSeparator(i))
                             .equatable()
                             .id(msg.eventId)
                     }
@@ -278,17 +271,28 @@ struct ConversationView: View {
                         .id("typing")
                     }
                     Color.clear.frame(height: 8).id("bottom")
-                        .onAppear { atBottom = true }
-                        .onDisappear { atBottom = false }
                 }
                 // the same 18-pt lane as the chat list; messages end where it starts
                 .thinScrollBar(lane: MessageRow.trailingLane)
             }
             .defaultScrollAnchor(.bottom)
+            // a list resting at the bottom stays there as messages come in, rows grow or the composer's
+            // glass appears, without scrolling to catch up; scrolled up to read, it stays put
+            .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
             .scrollContentBackground(.hidden)
+            // At the bottom by where the list is scrolled to (within a little slack), not by whether the last
+            // row is on screen: a lazy list reports rows coming and going late and out of order while new
+            // messages are inserted, which brought the scroll-to-bottom button up after sending two in a row.
+            .onScrollGeometryChange(for: Bool.self) { g in
+                g.contentOffset.y + g.containerSize.height >= g.contentSize.height - g.contentInsets.bottom - 60
+            } action: { _, bottom in
+                atBottom = bottom
+            }
             .onChange(of: conv.bottomVersion) {
+                // straight to the new message, like the phone app, rather than scrolling down to it
                 if atBottom || conv.messages.last?.fromMe == true {
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    var tx = Transaction(); tx.disablesAnimations = true
+                    withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
             .onChange(of: jumpTarget) {
@@ -505,6 +509,14 @@ struct ConversationView: View {
     private func needsSeparator(_ i: Int) -> Bool {
         guard i > 0 else { return true }
         return conv.messages[i].ts - conv.messages[i - 1].ts > 15 * 60 * 1000
+    }
+
+    /// Shows or hides a message's time and "seen by". The row itself unfolds them frame by frame (see
+    /// MessageRow.reveal): a SwiftUI animation would grow it downwards first and let the list catch up
+    /// with its bottom only at the end, which looked like a jump.
+    private func toggleTime(_ id: String) {
+        var tx = Transaction(); tx.disablesAnimations = true
+        withTransaction(tx) { timeShown = timeShown == id ? nil : id }
     }
 
     private func sameGroup(_ a: Message, _ b: Message) -> Bool {

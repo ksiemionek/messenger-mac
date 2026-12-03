@@ -360,3 +360,7 @@
 "Zastosuj" = "Apply";
 "Zareagował(a) %@ na Twoją wiadomość" = "Reacted %@ to your message";
 "%@ zareagował(a) %@ na Twoją wiadomość" = "%@ reacted %@ to your message";
+"Wyświetlono" = "Seen";
+"Wyświetlona przez: wszyscy" = "Seen by everyone";
+"Wyświetlona przez: %@" = "Seen by %@";
+"%@ i %@" = "%@ and %@";

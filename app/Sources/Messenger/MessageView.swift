@@ -124,7 +124,7 @@ struct MessageRow: View, Equatable {
     /// (the callbacks are new closures every time, so they're left out of the comparison).
     static func == (a: MessageRow, b: MessageRow) -> Bool {
         a.msg == b.msg && a.layout == b.layout && a.isGroupChat == b.isGroupChat
-            && a.showTime == b.showTime && a.highlighted == b.highlighted && a.conv === b.conv && a.theme == b.theme
+            && a.showTime == b.showTime && a.seenBy == b.seenBy && a.timeAbove == b.timeAbove && a.highlighted == b.highlighted && a.conv === b.conv && a.theme == b.theme
     }
 
     let msg: Message
@@ -139,14 +139,30 @@ struct MessageRow: View, Equatable {
     var onToggleTime: () -> Void = {}
     /// briefly brightened and enlarged after jumping to it (e.g. from a reply)
     var highlighted = false
+    /// who has seen this message of mine, shown under it while it's clicked (nil: not shown)
+    var seenBy: [ReadReceipt]? = nil
+    /// how many people besides me are in the chat, to say "everyone"
+    var seenTotal = 1
+    /// a time separator already sits right above it, so clicking doesn't add a second one
+    var timeAbove = false
 
     @Environment(\.colorScheme) private var scheme
     @AppStorage(PrefKey.textScale) private var textScale = 1.0
     @State private var hovering = false
     @State private var showPicker = false
     @State private var showReactors = false
+    /// how far the clicked-message extras (time, "seen by") are unfolded, 0...1; stepped every frame
+    /// rather than animated, so each step is a real size change the list keeps its bottom through
+    @State private var reveal: CGFloat = 0
+    @State private var revealTask: Task<Void, Never>?
+    /// "seen by" as last shown, kept while it folds away
+    @State private var shownSeen: [ReadReceipt]?
+    /// a single click waiting to see whether a second one makes it a double click
+    @State private var pendingClick: Task<Void, Never>?
     /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 6 pt
     static let reactionRoom: CGFloat = 18
+    /// most pictures in a row of readers before the rest becomes "+N"
+    static let maxSeenAvatars = 8
 
     private var incomingColor: Color { theme.incomingSolid(scheme) }
     private var metaColor: Color { theme.hasBackground ? theme.secondaryTextColor : .secondary }
@@ -160,7 +176,7 @@ struct MessageRow: View, Equatable {
     /// A note from Messenger itself, centred and grey, like on the phone.
     private var systemLine: some View {
         VStack(spacing: 2) {
-            if showTime {
+            if showTime && !timeAbove {
                 Text(TimeFormat.separator(msg.date))
                     .font(.caption).foregroundStyle(metaColor)
                     .padding(.top, 6)
@@ -179,14 +195,13 @@ struct MessageRow: View, Equatable {
 
     private var bubbleBody: some View {
         VStack(alignment: side, spacing: 2) {
-            if showTime {
-                FadeIn {
-                    Text(msg.edited ? String(localized: "Wiadomość edytowana · \(TimeFormat.separator(msg.date))") : TimeFormat.separator(msg.date))
-                        .font(.caption)
-                        .foregroundStyle(metaColor)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 10).padding(.bottom, 4)
+            if reveal > 0 && !timeAbove {
+                Text(msg.edited ? String(localized: "Wiadomość edytowana · \(TimeFormat.separator(msg.date))") : TimeFormat.separator(msg.date))
+                    .font(.caption)
+                    .foregroundStyle(metaColor)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 10).padding(.bottom, 4)
+                    .unfolded(reveal)
             }
             if layout.showName && !msg.fromMe {
                 Text(conv.displayName(msg.sender, fallback: msg.senderName))
@@ -203,9 +218,10 @@ struct MessageRow: View, Equatable {
                         if msg.fromMe { actions }
                         MaxWidth(max: 440) { content }
                             .scaleEffect(highlighted ? 1.08 : 1, anchor: msg.fromMe ? .trailing : .leading)
-                            .brightness(highlighted ? 0.16 : 0)
+                            // a clicked message dims a little while its time and "seen by" show
+                            .brightness(highlighted ? 0.16 : -0.08 * reveal)
                             .animation(.spring(response: 0.32, dampingFraction: 0.55), value: highlighted)
-                            .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
+                            .simultaneousGesture(TapGesture().onEnded { bubbleClicked() })
                             .overlay(alignment: msg.fromMe ? .bottomLeading : .bottomTrailing) { reactionsBadge }
                             .contextMenu { menuItems }
                             .padding(.bottom, hasReactions ? Self.reactionRoom : 0)
@@ -215,8 +231,16 @@ struct MessageRow: View, Equatable {
                 if !msg.fromMe { Spacer(minLength: 80) }
             }
             .padding(.trailing, msg.fromMe ? Self.trailingLane : 0)
+            // like the phone app: the words go between the bubble and its receipts
+            // nothing to add when nobody else has seen it (the last one of mine already says "Sent"); an empty
+            // line would only push that word away
+            if reveal > 0, let seen = seenBy ?? shownSeen, !seen.isEmpty || (msg.fromMe && !layout.showStatus) {
+                seenLine(seen).unfolded(reveal)
+            }
             footer
         }
+        .onChange(of: showTime, initial: true) { _, shown in unfold(shown) }
+        .onChange(of: seenBy) { _, s in if let s { shownSeen = s } }
         // like the phone app: about 10 pt between people, 2 pt between one person's bubbles
         .padding(.top, layout.firstInGroup ? 10 : 2)
         .contentShape(Rectangle())
@@ -511,6 +535,27 @@ struct MessageRow: View, Equatable {
         .allowsHitTesting(visible)
     }
 
+    /// One click shows the time and "seen by"; a double click only reacts with the first of the quick
+    /// reactions, like a double tap on the phone. So a single click waits out the double-click time
+    /// before it counts, and a second click in that time cancels it.
+    private func bubbleClicked() {
+        pendingClick?.cancel()
+        pendingClick = nil
+        if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+            guard !msg.deleted,
+                  let first = Prefs.split(UserDefaults.standard.string(forKey: PrefKey.quickReactions) ?? "").first
+            else { return }
+            conv.react(msg, first)
+            return
+        }
+        pendingClick = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+            guard !Task.isCancelled else { return }
+            pendingClick = nil
+            onToggleTime()
+        }
+    }
+
     private func actionIcon(_ name: String) -> some View {
         ActionCircle { Image(systemName: name).font(.system(size: 13, weight: .medium)) }
     }
@@ -551,12 +596,32 @@ struct MessageRow: View, Equatable {
         }
     }
 
+    /// Steps `reveal` towards shown/hidden over a quarter second, easing in and out.
+    private func unfold(_ shown: Bool) {
+        if shown, let seenBy { shownSeen = seenBy }
+        let from = reveal, to: CGFloat = shown ? 1 : 0
+        revealTask?.cancel()
+        guard from != to else { return }
+        revealTask = Task { @MainActor in
+            let start = Date(), duration = 0.25
+            while !Task.isCancelled {
+                let t = min(Date().timeIntervalSince(start) / duration, 1)
+                let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+                reveal = from + (to - from) * eased
+                if t >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+            if !shown { shownSeen = nil }
+        }
+    }
+
     // MARK: footer
 
     @ViewBuilder private var footer: some View {
         let edited = msg.edited && !msg.deleted
         let failed = msg.status == "failed"
-        if edited || failed || layout.showStatus || !layout.readers.isEmpty {
+        let readers = layout.readers
+        if edited || failed || layout.showStatus || !readers.isEmpty {
             HStack(spacing: 4) {
                 if msg.fromMe { Spacer() }
                 // like the phone app: the words line up with the bubble's text, not its rounded edge
@@ -569,17 +634,67 @@ struct MessageRow: View, Equatable {
                         Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
                     }
                 }
-                .padding(msg.fromMe ? .trailing : .leading, msg.fromMe && !layout.readers.isEmpty ? 0 : 12)
+                .padding(msg.fromMe ? .trailing : .leading, msg.fromMe && !readers.isEmpty ? 0 : 12)
                 // read receipts always sit at the right edge, like in Messenger, whoever sent the message
                 if !msg.fromMe { Spacer() }
-                ForEach(layout.readers.prefix(5), id: \.userId) { r in
-                    Avatar(path: r.avatar, name: r.name, size: 14).help("Wyświetlone przez: \(r.name)")
+                HStack(spacing: 4) {
+                    // the same pictures, order and limit as the "seen by" row, so clicking only adds the words
+                    ForEach(readers.prefix(Self.maxSeenAvatars), id: \.userId) { r in
+                        Avatar(path: r.avatar, name: r.name, size: 14).help("Wyświetlone przez: \(r.name)")
+                    }
+                    if readers.count > Self.maxSeenAvatars {
+                        Text("+\(readers.count - Self.maxSeenAvatars)").font(.caption2.weight(.semibold)).foregroundStyle(metaColor)
+                    }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { onToggleTime() }
             }
             .padding(.leading, msg.fromMe ? 0 : 48)
             .padding(.trailing, MessageRow.trailingLane)
             .padding(.top, 1)
         }
+    }
+
+    /// Under a clicked message (anyone's, always at the right edge by the receipts), like the phone app: "Seen" in a chat with one person;
+    /// in a group "Seen by everyone" or the first few names. Just the words: pictures sit only under the
+    /// message where each person stopped reading, as the receipts.
+    @ViewBuilder private func seenLine(_ readers: [ReadReceipt]) -> some View {
+        let maxNames = 3
+        VStack(alignment: .trailing, spacing: 4) {
+            if readers.isEmpty {
+                // the last one already says so under itself; swapping that line for this one made the row
+                // shrink for a moment before growing, which jolted the list
+                if msg.fromMe && !layout.showStatus { Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").foregroundStyle(metaColor) }
+            } else if !isGroupChat {
+                Text("Wyświetlono").foregroundStyle(theme.accent)
+            } else {
+                Group {
+                    if readers.count >= seenTotal {
+                        Text("Wyświetlona przez: wszyscy")
+                    } else {
+                        Text("Wyświetlona przez: \(Self.nameList(readers.map { conv.displayName($0.userId, fallback: $0.name) }, max: maxNames))")
+                    }
+                }
+                .foregroundStyle(metaColor)
+                .lineLimit(1)
+            }
+        }
+        .font(.caption2)
+        .multilineTextAlignment(.trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 80)
+        .padding(.trailing, MessageRow.trailingLane + 12)
+        .padding(.top, 2)
+    }
+
+    /// "A, B i C"; past `max` names the rest becomes a count: "A, B, C +12".
+    static func nameList(_ names: [String], max: Int) -> String {
+        let first = names.map { $0.split(separator: " ").first.map(String.init) ?? $0 }
+        if first.count > max {
+            return first.prefix(max).joined(separator: ", ") + " +\(first.count - max)"
+        }
+        guard first.count > 1 else { return first.first ?? "" }
+        return String(localized: "\(first.dropLast().joined(separator: ", ")) i \(first.last!)")
     }
 
     private func saveMedia(_ url: URL, name: String) {
@@ -809,9 +924,18 @@ struct FailedMediaView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12).padding(.vertical, 8)
         .overlay(shape.stroke(Color.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        // Attachments mostly fail while catching up after sleep, before the encrypted connection is back;
+        // by the time one is on screen it can usually be fetched, so try once on our own rather than leave
+        // it to the button. Once per message per launch, so a lasting failure doesn't loop.
+        .task {
+            guard Self.autoTried.insert(msg.eventId).inserted else { return }
+            await retry(quietly: true)
+        }
     }
 
-    private func retry() async {
+    @MainActor private static var autoTried: Set<String> = []
+
+    private func retry(quietly: Bool = false) async {
         loading = true
         error = nil
         defer { loading = false }
@@ -819,6 +943,8 @@ struct FailedMediaView: View {
             // on success the engine replaces the message and the timeline reloads it
             _ = try await Engine.shared.post(conv.path + "/refetch", ["event_id": msg.eventId], timeout: 90)
         } catch {
+            // a failed try of our own leaves just the button
+            if quietly { return }
             self.error = String(localized: "Messenger nie oddał tego załącznika (\(error.localizedDescription)). Na telefonie powinien być widoczny.")
         }
     }
@@ -854,12 +980,33 @@ private enum ActionDots {
 }
 
 /// Fades its content in when it appears, without animating anything around it.
+extension View {
+    /// Shows `progress` (0...1) of the view's natural height from the top, fading with it.
+    func unfolded(_ progress: CGFloat) -> some View { modifier(Unfold(progress: progress)) }
+}
+
+private struct Unfold: ViewModifier {
+    var progress: CGFloat
+    @State private var height: CGFloat = 0
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .frame(height: height * progress, alignment: .top)
+            .clipped()
+            .opacity(Double(progress))
+    }
+}
+
 struct FadeIn<Content: View>: View {
+    /// how far it moves down into place while fading in
+    var slide: CGFloat = 0
     @ViewBuilder var content: Content
     @State private var shown = false
     var body: some View {
         content
             .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : slide)
             .onAppear { withAnimation(.easeOut(duration: 0.16)) { shown = true } }
     }
 }

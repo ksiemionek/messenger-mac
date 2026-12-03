@@ -176,7 +176,6 @@ public sealed class ConversationView : Grid
         var info = new IconButton(new Glyph(GlyphKind.Info, 18.25, 18.25, tint), ToggleInfo, Loc.T("Ustawienia czatu")).VCenter().Margin(0, 0, 9, 0);
         // the glyphs are drawn edge to edge: 9 + the header's 8 puts the last one 17 pt from the window edge, 19.5 between them, as on the Mac
         row.Children.Add(info.Dock(Avalonia.Controls.Dock.Right));
-        if (_room.IsMuted) row.Children.Add(K.Icon(Symbol.AlertOff, 14, Th.SecondaryB, filled: true).VCenter().Margin(0, 0, 17, 0).Tip(Loc.T("Powiadomienia wyciszone")).Dock(Avalonia.Controls.Dock.Right));
         var search = new IconButton(new Glyph(GlyphKind.Search, 17.5, 17.5, tint), OpenSearch, Loc.T("Szukaj w rozmowie (Ctrl+Shift+F)")).VCenter().Margin(0, 0, 19.5, 0);
         row.Children.Add(search.Dock(Avalonia.Controls.Dock.Right));
         var titles = K.V(1, K.Text(_room.DisplayName, 15, FontWeight.SemiBold, (t.TitleBarText ?? Th.Primary).Brush()));
@@ -248,7 +247,11 @@ public sealed class ConversationView : Grid
             var first = i == 0 || NeedsSeparator(msgs, i) || !SameGroup(msgs[i - 1], m);
             var last = i == msgs.Count - 1 || NeedsSeparator(msgs, i + 1) || !SameGroup(msgs[i + 1], m);
             var layout = new MessageLayout(first, last, IsGroup && first, last, m.FromMe && i == msgs.Count - 1, _conv.Readers(i));
-            want.Add(new MessageItem(m, Fingerprint(m), layout, _timeShown == m.EventId, _highlighted == m.EventId, _theme, IsGroup, scale));
+            want.Add(new MessageItem(m, Fingerprint(m), layout, _timeShown == m.EventId, _highlighted == m.EventId, _theme, IsGroup, scale,
+                _timeShown == m.EventId && !m.IsSystem ? _conv.SeenBy(i) : null,
+                // everyone but me, and but the sender too when it isn't me
+                Math.Max((_conv.Members.Count > 0 ? _conv.Members.Count : _room.MemberCount) - (m.FromMe ? 1 : 2), 1),
+                NeedsSeparator(msgs, i)));
         }
         var typers = _app.TypingNames(_room.RoomId);
         if (typers.Count > 0) want.Add(new Typing(typers[0]));

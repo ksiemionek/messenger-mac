@@ -448,7 +448,21 @@ public sealed class ConversationModel : Observable
         if (index >= _messages.Count) return new();
         var msg = _messages[index];
         var nextTs = index + 1 < _messages.Count ? _messages[index + 1].Ts : long.MaxValue;
-        return EffectiveReceipts.Where(r => r.Ts >= msg.Ts && r.Ts < nextTs).ToList();
+        return EffectiveReceipts.Where(r => r.Ts >= msg.Ts && r.Ts < nextTs).OrderBy(r => r.Ts).ToList();
+    }
+
+    /// Everyone but the sender whose read position is at or after this message, earliest reader first
+    /// (shown when the message is clicked, like the phone's "Seen by"); whoever wrote after it has seen it too.
+    public List<ReadReceipt> SeenBy(int index)
+    {
+        if (index >= _messages.Count) return new();
+        var msg = _messages[index];
+        var seen = EffectiveReceipts.Where(r => r.Ts >= msg.Ts && r.UserId != msg.Sender && !r.UserId.StartsWith("@me:")).ToList();
+        var ids = seen.Select(r => r.UserId).ToHashSet();
+        foreach (var m in _messages.Skip(index + 1))
+            if (!m.FromMe && !m.IsSystem && m.Sender != msg.Sender && ids.Add(m.Sender))
+                seen.Add(new ReadReceipt { UserId = m.Sender, Ts = m.Ts, Name = m.SenderName, Avatar = m.SenderAvatar });
+        return seen.OrderBy(r => r.Ts).ToList();
     }
 
     List<ReadReceipt>? _receiptsCache;

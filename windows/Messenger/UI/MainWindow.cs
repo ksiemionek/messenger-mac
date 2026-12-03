@@ -416,6 +416,7 @@ public static class DevHook
                 return $"{gt.FamilyName} em={m.DesignEmHeight} asc={m.Ascent} desc={m.Descent} gap={m.LineGap}";
             }
             case "pending": ConversationView.Current?.AddPending(arg); break;
+            case "time": ConversationView.Current?.ToggleTime(arg); break;
             case "video":
             {
                 // video hover 1|0, video toggle, video seek 0.5
