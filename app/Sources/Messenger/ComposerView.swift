@@ -49,7 +49,10 @@ struct ComposerView: View {
                         .padding(.bottom, 8)
                         .frame(maxWidth: .infinity)
                         .fixedSize(horizontal: false, vertical: true)
-                        .background { PanelGlass(dark: scheme == .dark) }
+                        // one solid colour, the bar's own: the theme's bottom colour, without its picture (the
+                        // message list stops above it), and a line along the top like the phone's reply bar
+                        .background(accessoryFill)
+                        .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.3)).frame(height: 0.5) }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onAccessoryHeight($0) }
                         .onDisappear { onAccessoryHeight(0) }
                 }
@@ -69,6 +72,12 @@ struct ComposerView: View {
         .onChange(of: conv.editing) { if conv.editing != nil { focused = true } }
     }
 
+    /// What the bar looks like under a theme, as a plain colour: the bottom of the theme's background
+    /// behind a wallpaper, else the composer colour; without a theme the window shows through, as under the bar.
+    private var accessoryFill: Color {
+        (theme.hasBackground ? theme.background?.last ?? theme.composer : theme.composer) ?? .clear
+    }
+
     @ViewBuilder private var inputArea: some View {
         if recorder.isRecording { recordingRow } else { inputRow }
     }
@@ -76,9 +85,11 @@ struct ComposerView: View {
     private var accessories: some View {
         VStack(spacing: 0) {
             if !conv.pending.isEmpty { pendingStrip }
-            if let reply = conv.replyTo { banner(title: reply.fromMe ? "Odpowiadasz sobie" : "Odpowiadasz: \(reply.senderName)",
-                                                                  text: reply.body.isEmpty ? String(localized: "Załącznik") : reply.body) { conv.replyTo = nil } }
-            if let edit = conv.editing { banner(title: "Edytujesz wiadomość", text: edit.body) { conv.editing = nil; conv.draft = "" } }
+            if let reply = conv.replyTo {
+                banner(title: Text("Odpowiadanie ") + Text(reply.fromMe ? String(localized: "sobie") : reply.senderName).bold(),
+                       text: reply.body.isEmpty ? String(localized: "Załącznik") : reply.body) { conv.replyTo = nil }
+            }
+            if let edit = conv.editing { banner(title: Text("Edytowanie wiadomości"), text: edit.body) { conv.editing = nil; conv.draft = "" } }
             if let err = recorder.error ?? conv.sendError {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -201,6 +212,9 @@ struct ComposerView: View {
             .padding(.leading, 14).padding(.trailing, 6.7)
             .frame(minHeight: h)
             .background(RoundedRectangle(cornerRadius: h / 2, style: .continuous).fill(theme.inputFill(scheme)))
+            // a click anywhere on the grey field starts typing, not only on the text line inside it
+            .contentShape(RoundedRectangle(cornerRadius: h / 2, style: .continuous))
+            .onTapGesture { focused = true }
 
             Group {
                 if !conv.canSend && conv.editing == nil {
@@ -397,16 +411,25 @@ struct ComposerView: View {
         }
     }
 
-    private func banner(title: LocalizedStringKey, text: String, close: @escaping () -> Void) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.caption.bold())
-                Text(verbatim: text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    /// Like the phone: "Odpowiadanie" and the name in bold on the first line, the quoted text under it in the
+    /// theme's muted colour, and a round close button on the right.
+    private func banner(title: Text, text: String, close: @escaping () -> Void) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                title.font(.system(size: 13)).lineLimit(1)
+                Text(verbatim: text).font(.system(size: 12)).foregroundStyle(theme.metaText(scheme)).lineLimit(1)
             }
-            Spacer()
-            Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.borderless)
+            Spacer(minLength: 0)
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color.primary.opacity(0.12)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Anuluj")
         }
-        .padding(.horizontal, 16).padding(.top, 8)
+        .padding(.leading, 16).padding(.trailing, 12).padding(.top, 10).padding(.bottom, 2)
     }
 
     private func pickFiles() {

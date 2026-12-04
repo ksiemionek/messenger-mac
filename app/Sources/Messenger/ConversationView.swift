@@ -10,6 +10,14 @@ struct ConversationView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var dropTargeted = false
     @State private var atBottom = true
+    /// bumped to scroll to the bottom again a few times while a new message's row settles
+    @State private var followTick = 0
+    /// a new message is settling at the bottom: the list holds to the bottom whatever it measures meanwhile
+    @State private var following = false
+    /// the user has scrolled this chat themselves since opening it
+    @State private var userScrolled = false
+    @State private var scrollPhase: ScrollPhase = .idle
+    /// last scroll geometry, kept for the blank-chat report (⌥⌘D)
     /// the scroll-to-bottom button; follows atBottom only after a short wait, so it doesn't flash while
     /// a new message pushes the bottom out of view for the moment it takes the list to scroll after it
     @State private var showJump = false
@@ -61,10 +69,13 @@ struct ConversationView: View {
                     .contentMargins(.bottom, accessoryHeight, for: .scrollContent)
                     .contentMargins(.bottom, accessoryHeight, for: .scrollIndicators)
                     .clipped()
+                    // the messages end at the reply banner's line, which stands on the chat's own background
+                    // like the bar under it, as on the phone
+                    .mask { VStack(spacing: 0) { Rectangle(); Color.clear.frame(height: accessoryHeight) } }
                 ComposerView(conv: conv, theme: theme, quickEmoji: conv.quickEmoji,
                              onAccessoryHeight: { accessoryHeight = $0 })
             }
-            .background { ThemeBackground(theme: theme) }
+            .background { ThemeBackground(theme: theme, barFades: true) }
             .overlay(alignment: .top) {
                 if searching && showSearchList && !searchResults.isEmpty {
                     searchList.padding(.top, headerHeight)
@@ -87,7 +98,7 @@ struct ConversationView: View {
         // the theme carries on under the docked info panel, so it shows through the panel's material
         .background(alignment: .trailing) {
             if infoProgress > 0 && infoInset {
-                ThemeBackground(theme: theme).frame(width: infoWidth + 1)
+                ThemeBackground(theme: theme, barFades: true).frame(width: infoWidth + 1)
             }
         }
         // like the phone app in dark mode: a black chat (behind the header too) rather than the window's grey,
@@ -246,7 +257,7 @@ struct ConversationView: View {
                     ForEach(Array(conv.messages.enumerated()), id: \.element.eventId) { i, msg in
                         if needsSeparator(i) {
                             Text(TimeFormat.separator(msg.date))
-                                .font(.caption).foregroundStyle(theme.hasBackground ? theme.secondaryTextColor : .secondary)
+                                .font(.caption).foregroundStyle(theme.metaText(scheme))
                                 .padding(.top, 14).padding(.bottom, 4)
                         }
                         MessageRow(msg: msg, layout: layout(i), isGroupChat: isGroup, conv: conv, theme: theme,
@@ -267,21 +278,24 @@ struct ConversationView: View {
                     let typers = app.typingNames(in: room.roomId)
                     if !typers.isEmpty {
                         HStack(alignment: .bottom, spacing: 8) {
-                            Avatar(path: nil, name: typers.first ?? "", size: 28)
+                            Avatar(path: nil, name: typers.first ?? "", size: MessageRow.avatarSize)
                             TypingDots()
                                 .padding(.horizontal, 14).padding(.vertical, 12)
                                 .background(Capsule().fill(Color.secondary.opacity(0.15)))
                             Spacer()
                         }
-                        .padding(.leading, 12).padding(.top, 6)
+                        .padding(.leading, MessageRow.avatarLeading).padding(.top, 6)
                         .id("typing")
                     }
                     Color.clear.frame(height: 8).id("bottom")
                 }
-                // the same 18-pt lane as the chat list; messages end where it starts
-                .thinScrollBar(lane: MessageRow.trailingLane)
+                // no scroll bar: the list scrolls by wheel and trackpad, and messages reach nearer the edge
+                .noScrollBar()
             }
-            .id(listGeneration)
+            // Built again once the messages are in: a list that appeared empty and then got a whole chat at
+            // once settled where the lazy stack had drawn nothing, and stayed blank until scrolled. Built with
+            // the messages already there, as when a chat is opened a second time, it starts at the bottom.
+            .id("\(listGeneration)-\(conv.isLoaded)")
             .defaultScrollAnchor(.bottom)
             // Now and then a chat opened with its messages loaded but none on screen: the list sat in blank
             // space the lazy stack hadn't drawn, until another chat was opened and this one again. Not
@@ -298,30 +312,79 @@ struct ConversationView: View {
                 drawnRows.ids.removeAll()
                 listGeneration += 1
             }
+            // The blank chat still came back with rows counted as drawn, so on opening the list is also
+            // taken to the bottom a few more times while it settles, unless the user has started scrolling;
+            // that's what sending a message did, which brought the chat back.
+            .task(id: "open-\(conv.isLoaded)-\(listGeneration)") {
+                guard conv.isLoaded else { return }
+                for ms in [60, 200, 450, 900, 1800] {
+                    do { try await Task.sleep(for: .milliseconds(ms)) } catch { return }
+                    guard !userScrolled, !conv.messages.isEmpty else { return }
+                    var tx = Transaction(); tx.disablesAnimations = true
+                    withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+            }
+            .onScrollPhaseChange { _, phase in
+                scrollPhase = phase
+                if phase == .interacting || phase == .decelerating || phase == .tracking { userScrolled = true }
+            }
             // a list resting at the bottom stays there as messages come in, rows grow or the composer's
             // glass appears, without scrolling to catch up; scrolled up to read, it stays put
-            .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
+            .defaultScrollAnchor(atBottom || following ? .bottom : nil, for: .sizeChanges)
             .scrollContentBackground(.hidden)
             // At the bottom by where the list is scrolled to (within a little slack), not by whether the last
             // row is on screen: a lazy list reports rows coming and going late and out of order while new
             // messages are inserted, which brought the scroll-to-bottom button up after sending two in a row.
-            .onScrollGeometryChange(for: Bool.self) { g in
-                g.contentOffset.y + g.containerSize.height >= g.contentSize.height - g.contentInsets.bottom - 60
-            } action: { _, bottom in
-                atBottom = bottom
+            .onScrollGeometryChange(for: BottomState.self) { g in
+                BottomState(bottom: g.contentOffset.y + g.containerSize.height >= g.contentSize.height - g.contentInsets.bottom - 60,
+                            height: g.contentSize.height)
+            } action: { old, new in
+                // Only scrolling takes the list off the bottom, not the content growing under it (a click
+                // unfolding a message's time, a reaction landing): that left it "not at the bottom" for a
+                // moment, which let go of the bottom anchor so the composer covered the message.
+                if new.bottom || scrollPhase != .idle || old.height == new.height { atBottom = new.bottom }
+                // resting at the bottom and the content grew or shrank (a message landing or confirmed, its
+                // neighbours' corners easing, a reaction): back to the bottom in the same pass, so it never
+                // shows the list slipping under the composer and snapping back
+                else if atBottom && !new.bottom && old.height != new.height {
+                    var tx = Transaction(); tx.disablesAnimations = true
+                    withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             }
             .onChange(of: conv.bottomVersion) {
                 // straight to the new message, like the phone app, rather than scrolling down to it
                 if atBottom || conv.messages.last?.fromMe == true {
                     var tx = Transaction(); tx.disablesAnimations = true
                     withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    atBottom = true
+                    following = true
+                    followTick += 1
+                }
+            }
+            // The lazy list places a new row by an estimated height and only then measures it (and the typing
+            // dots go away, the seen line moves), so the first scroll could stop a little short and leave the
+            // new message cut off. Scrolling again as the layout settles lands on the real bottom.
+            .task(id: followTick) {
+                guard followTick > 0 else { return }
+                defer { following = false }
+                // held at the bottom every frame while the rows around it settle (the new row measured, its
+                // neighbours' corners and gaps easing, a clicked message folding away), so everything moves
+                // together instead of slipping under the composer and snapping back
+                let start = Date()
+                while Date().timeIntervalSince(start) < 0.7 {
+                    // the user scrolling away meanwhile ends it
+                    guard scrollPhase == .idle || scrollPhase == .animating else { return }
+                    var tx = Transaction(); tx.disablesAnimations = true
+                    withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    atBottom = true
+                    do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
                 }
             }
             .onChange(of: jumpTarget) {
                 if let t = jumpTarget { jump(to: t, proxy: proxy); jumpTarget = nil }
             }
             .onChange(of: app.typingNames(in: room.roomId).isEmpty) {
-                if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }; followTick += 1 }
             }
             .task(id: atBottom) {
                 if atBottom { showJump = false; return }
@@ -549,16 +612,28 @@ struct ConversationView: View {
     private func layout(_ i: Int) -> MessageLayout {
         let msgs = conv.messages
         let m = msgs[i]
-        let first = i == 0 || needsSeparator(i) || !sameGroup(msgs[i - 1], m)
-        let last = i == msgs.count - 1 || needsSeparator(i + 1) || !sameGroup(msgs[i + 1], m)
+        // a clicked message stands on its own, like on the phone: fully rounded, apart from its
+        // neighbours, which round off and stand apart too
+        let clicked = timeShown == m.eventId
+        // someone's read-receipt picture under a message splits the run there too, like on the phone: a
+        // message sent after it stands apart until they read on and the picture moves down, then they join
+        let readers = conv.readers(after: i)
+        let readAbove = i > 0 && !conv.readers(after: i - 1).isEmpty
+        let first = i == 0 || needsSeparator(i) || !sameGroup(msgs[i - 1], m) || clicked || timeShown == msgs[i - 1].eventId
+            || readAbove
+        let named = isGroup && first
+        // a reply stands apart from the message before it, whose bottom corners round off, as on the phone
+        let opensReply = m.replyTo != nil
+        let last = i == msgs.count - 1 || needsSeparator(i + 1) || !sameGroup(msgs[i + 1], m) || clicked
+            || timeShown == msgs[i + 1].eventId || !readers.isEmpty
         return MessageLayout(
-            firstInGroup: first,
-            lastInGroup: last,
-            showName: isGroup && first,
+            firstInGroup: first || opensReply,
+            lastInGroup: last || (i + 1 < msgs.count && msgs[i + 1].replyTo != nil),
+            showName: named,
             showAvatar: last,
             // only under the very last message, when it's mine
             showStatus: m.fromMe && i == msgs.count - 1,
-            readers: conv.readers(after: i)
+            readers: readers
         )
     }
 }
@@ -765,14 +840,15 @@ struct ZoomableImage: NSViewRepresentable {
 /// Chat wallpaper from the Messenger theme: picture, gradient or nothing.
 struct ThemeBackground: View {
     let theme: ChatTheme
-
+    /// the chat's own background fades into the bars; a preview (the theme picker) shows the picture as it is
+    var barFades = false
     var body: some View {
         ZStack {
             if let bg = theme.background, !bg.isEmpty {
                 LinearGradient(colors: bg.count == 1 ? [bg[0], bg[0]] : bg, startPoint: .top, endPoint: .bottom)
             }
             if let img = theme.backgroundImage {
-                ThemeImage(path: img)
+                ThemeImage(path: img, edgeFades: barFades)
             }
         }
         .clipped()
@@ -784,7 +860,15 @@ struct ThemeBackground: View {
 struct ThemeImage: View {
     let path: String
     var contentMode: ContentMode = .fill
+    /// For a chat's background. Theme art is square and fades into a plain colour along its top and bottom;
+    /// a wide window scales it up and crops those fades away. So fades read off the picture are always drawn
+    /// over it, sized by the window's height (moving with the picture as it gets taller) and only stretched
+    /// sideways as it gets wider.
+    var edgeFades = false
     @State private var image: NSImage?
+    @State private var fades: EdgeFades?
+
+    static let overscan: CGFloat = 1.025
 
     var body: some View {
         GeometryReader { geo in
@@ -795,14 +879,105 @@ struct ThemeImage: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     // some theme art has a dark line about 0.8% wide down each side, which a wide window
                     // stretches into visible bars; cropping a hair off every edge hides it
-                    .scaleEffect(contentMode == .fill ? 1.025 : 1)
+                    .scaleEffect(contentMode == .fill ? Self.overscan : 1)
                     .clipped()
+                    .overlay {
+                        if edgeFades, let fades {
+                            fades.view(height: geo.size.height)
+                        }
+                    }
             }
         }
         .task(id: path) {
             guard let url = Engine.shared.mediaURL(path) else { return }
             image = await ImageCache.shared.load(url, maxPoint: 1400)
+            if edgeFades, let image { fades = EdgeFades(image) }
         }
+    }
+}
+
+/// A theme picture's top and bottom fades as gradients in points at the usual window size: for each row
+/// near an edge, how close it is to the edge's own colour, averaged across the picture.
+struct EdgeFades {
+    let top: Side
+    let bottom: Side
+
+
+    init?(_ image: NSImage) {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let rows = 256, cols = 48
+        var px = [UInt8](repeating: 0, count: rows * cols * 4)
+        guard let ctx = CGContext(data: &px, width: cols, height: rows, bitsPerComponent: 8, bytesPerRow: cols * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cols, height: rows))
+        // the first row in memory is the picture's top
+        func pixel(_ r: Int, _ c: Int) -> (Double, Double, Double) {
+            let i = (r * cols + c) * 4
+            return (Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
+        }
+        func rowMean(_ r: Int) -> (Double, Double, Double) {
+            var t = (0.0, 0.0, 0.0)
+            for c in 0..<cols { let p = pixel(r, c); t.0 += p.0; t.1 += p.1; t.2 += p.2 }
+            return (t.0 / Double(cols), t.1 / Double(cols), t.2 / Double(cols))
+        }
+        let rgb = (0..<rows).map(rowMean)
+        /// how far a row is from the edge colour where it's furthest (its 90th percentile), so a row counts
+        /// as plain only when hardly anything on it isn't
+        func spread(_ r: Int, from e: (Double, Double, Double)) -> Double {
+            let d = (0..<cols).map { c -> Double in let p = pixel(r, c); return abs(p.0 - e.0) + abs(p.1 - e.1) + abs(p.2 - e.2) }.sorted()
+            return d[cols * 9 / 10]
+        }
+        func side(_ order: [Int]) -> Side {
+            let e = rgb[order[0]]
+            let band = order.prefix(rows * 45 / 100)                     // fades stay within 45% of the picture
+            let d = band.map { spread($0, from: e) }
+            let far = max(d.max() ?? 1, 1)
+            var alpha: [Double] = []
+            var low = 1.0
+            for v in d { low = min(low, 1 - min(1, v / far)); alpha.append(low) }   // never rises again inward
+            let plain = alpha.firstIndex(where: { $0 < 0.9 }) ?? 0
+            let gone = alpha.firstIndex(where: { $0 < 0.05 }) ?? alpha.count
+            return Side(color: Color(.sRGB, red: e.0 / 255, green: e.1 / 255, blue: e.2 / 255),
+                        plain: CGFloat(plain) / CGFloat(rows), gone: CGFloat(max(gone, plain + 1)) / CGFloat(rows))
+        }
+        top = side(Array(0..<rows))
+        bottom = side(Array((0..<rows).reversed()))
+    }
+
+    /// One edge's fade, in shares of the picture's height from its edge: plain up to `plain`, gone by `gone`.
+    struct Side { let color: Color; let plain: CGFloat; let gone: CGFloat }
+
+
+    /// Both fades over a background `height` tall, placed from its middle, where the picture is centred, and
+    /// sized by the height alone: a taller window moves them out with the picture, a wider one leaves them be.
+    /// the plain band this much narrower than the picture's own, as a share of its height (chosen by eye)
+    static let thin: CGFloat = 0.063
+    /// and the fade reaching this much further
+    static let extend: CGFloat = 0.082
+    /// the S curve raised to this power: the fade starts gently and keeps most of the picture showing
+    static let curve = 3.0
+
+    func view(height: CGFloat) -> some View {
+        func gradient(_ s: Side, fromTop: Bool) -> LinearGradient {
+            // the picture's height as the window's height sets it; its width (which in a wide window scales the
+            // picture up further) is left out, so widening only stretches the fades sideways
+            let pic = height * ThemeImage.overscan
+            // distances from the middle where it's plain and where it's gone
+            let plainAt = pic / 2 - pic * max(0, s.plain - Self.thin)
+            let goneAt = pic / 2 - pic * (s.gone + Self.extend)
+            let n = 96
+            let stops = (0...n).map { i -> Gradient.Stop in
+                let y = height * CGFloat(i) / CGFloat(n)                 // from the top
+                let fromMiddle = fromTop ? height / 2 - y : y - height / 2
+                let t = plainAt > goneAt ? (fromMiddle - goneAt) / (plainAt - goneAt) : (fromMiddle >= plainAt ? 1 : 0)
+                let c = Double(min(1, max(0, t)))
+                return .init(color: s.color.opacity(pow(c * c * (3 - 2 * c), Self.curve)), location: CGFloat(i) / CGFloat(n))
+            }
+            return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+        }
+        return ZStack { gradient(top, fromTop: true); gradient(bottom, fromTop: false) }
     }
 }
 
@@ -863,3 +1038,5 @@ struct PanelGlass: View {
 final class RowTally {
     var ids = Set<String>()
 }
+
+struct BottomState: Equatable { var bottom: Bool; var height: CGFloat }

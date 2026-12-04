@@ -170,13 +170,11 @@ struct SidebarView: View {
                     .padding(.top, 40)
                 }
             }
-            // lined up with the search field; the margin also gives the scroll bar its own lane
+            // lined up with the search field
             .padding(.horizontal, compact ? 6 : 18)
             .padding(.bottom, 8)
-            .thinScrollBar(lane: 18)
+            .noScrollBar()
         }
-        // in the avatar column a scroll bar would take room on one side and push the avatars off-centre
-        .scrollIndicators(compact ? .never : .automatic)
         // the open chat jumping to the top (a message sent or received in it) takes the list up with it,
         // so it doesn't vanish above a scrolled list
         .onChange(of: app.filteredRooms.first?.roomId) { old, new in

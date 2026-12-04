@@ -56,6 +56,7 @@
 "Edytowano" = "Edited";
 "Edytuj" = "Edit";
 "Edytujesz wiadomość" = "Editing message";
+"Edytowanie wiadomości" = "Editing message";
 "Emoji, naklejki i GIF-y" = "Emoji, stickers and GIFs";
 "Facebook zakończył sesję tej aplikacji, np. po wylogowaniu jej na innym urządzeniu. Zaloguj się ponownie – czaty zostaną na miejscu." = "Facebook ended this app's session, for example after it was logged out on another device. Log in again – your chats will stay where they are.";
 "Fiolet" = "Bright Purple";
@@ -145,6 +146,8 @@
 "Odblokuj" = "Unblock";
 "Odpowiadasz sobie" = "Replying to yourself";
 "Odpowiadasz: %@" = "Replying to %@";
+"Odpowiadanie " = "Replying to ";
+"sobie" = "yourself";
 "Odpowiedz" = "Reply";
 "Odpowiedziałeś sobie" = "You replied to yourself";
 "Odpowiedziałeś: %@" = "You replied to %@";
@@ -364,5 +367,3 @@
 "Wyświetlona przez: wszyscy" = "Seen by everyone";
 "Wyświetlona przez: %@" = "Seen by %@";
 "%@ i %@" = "%@ and %@";
-"Załaduj ponownie wszystkie czaty" = "Reload all chats";
-"Pobiera od nowa listę czatów i wiadomości, np. gdy czat wyświetla się pusty." = "Fetches the chat list and messages again, e.g. when a chat shows up empty.";

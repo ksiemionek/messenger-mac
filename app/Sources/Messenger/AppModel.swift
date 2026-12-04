@@ -170,14 +170,6 @@ final class AppModel {
         recentRooms.removeLast(recentRooms.count - keptConversations)
     }
 
-    /// Settings → "Reload all chats": the chat list and every chat's messages are read again from the
-    /// engine; the open chat reloads right away, the others when next opened.
-    func reloadAllChats() async {
-        for c in conversations.values { c.releaseMessages() }
-        await reloadRooms()
-        if let id = selectedRoomID { conversations[id]?.activate() }
-    }
-
     func conversation(for roomID: String) -> ConversationModel {
         if let c = conversations[roomID] { return c }
         let c = ConversationModel(roomID: roomID, app: self)

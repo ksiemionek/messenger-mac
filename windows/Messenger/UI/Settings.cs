@@ -74,11 +74,6 @@ public sealed class SettingsView : DockPanel
             Line("Rozmiar tekstu", scale),
             Line("Zamieniaj emotikony na emoji, np. :( → 🙁", Switch(Prefs.Emoticons, x => Prefs.Emoticons = x))));
         var app = AppModel.Shared;
-        var reload = Dialogs.SecondaryButton(Loc.T("Załaduj ponownie wszystkie czaty"));
-        reload.HorizontalAlignment = HorizontalAlignment.Left;
-        reload.Click += (_, _) => _ = app.ReloadAllChats();
-        v.Children.Add(Group(null, new Border { Child = reload, Padding = new Thickness(12, 8) }));
-        v.Children.Add(K.Text(Loc.T("Pobiera od nowa listę czatów i wiadomości, np. gdy czat wyświetla się pusty."), 11, fg: Th.TertiaryB).Margin(6, -4, 0, 4));
         var account = new List<Control>();
         if (app.Status?.User is { } user) account.Add(Line("Zalogowano jako", K.Text(user.Name, 13, fg: Th.SecondaryB)));
         var logout = Dialogs.SecondaryButton(Loc.T("Wyloguj…"));

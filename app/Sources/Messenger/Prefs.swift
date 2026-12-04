@@ -134,6 +134,16 @@ struct ChatTheme: Identifiable, Hashable {
     }
     var secondaryTextColor: Color { secondaryText ?? .secondary }
 
+    /// Small words over the chat ("Seen", "Sent", names, times), as on the phone: plain grey without a
+    /// wallpaper; on one, the wallpaper's own colour lifted towards white (darkened on a light one), so it
+    /// reads as part of the background rather than taking the bubbles' colour.
+    func metaText(_ scheme: ColorScheme) -> Color {
+        guard hasBackground else { return .secondary }
+        guard let bg = background?.last ?? composer ?? titleBar,
+              let lum = ChatTheme.luminance(bg) else { return .secondary }
+        return lum < 0.3 ? bg.mix(with: .white, by: 0.6) : bg.mix(with: .black, by: 0.55)
+    }
+
     static func hex(_ v: UInt32) -> Color {
         Color(red: Double((v >> 16) & 0xff) / 255, green: Double((v >> 8) & 0xff) / 255, blue: Double(v & 0xff) / 255)
     }
@@ -270,12 +280,6 @@ private struct GeneralSettings: View {
                 Text("Bardzo duży").tag(1.3)
             }
             Toggle("Zamieniaj emotikony na emoji, np. :( → 🙁", isOn: $emoticons)
-            Section {
-                Button("Załaduj ponownie wszystkie czaty") { Task { await app.reloadAllChats() } }
-            } footer: {
-                Text("Pobiera od nowa listę czatów i wiadomości, np. gdy czat wyświetla się pusty.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             Section("Konto") {
                 if let user = app.status?.user {
                     LabeledContent("Zalogowano jako", value: user.name)

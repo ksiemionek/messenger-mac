@@ -117,8 +117,12 @@ enum Linkifier {
 }
 
 struct MessageRow: View, Equatable {
-    /// right margin of my messages: the scroll bar runs down the middle of it
-    static let trailingLane: CGFloat = 18
+    /// space between the window's right edge and my bubbles
+    static let sideMargin: CGFloat = 8
+    /// the sender's avatar beside their messages: about three quarters of a one-line bubble's height, like
+    /// the phone app, and centred over the composer's plus (24.5 pt in) as it is there
+    static let avatarSize: CGFloat = 24
+    static let avatarLeading: CGFloat = 24.5 - avatarSize / 2
 
     /// Rows only re-render when their own data changes, not whenever the chat view does
     /// (the callbacks are new closures every time, so they're left out of the comparison).
@@ -154,6 +158,12 @@ struct MessageRow: View, Equatable {
     /// how far the clicked-message extras (time, "seen by") are unfolded, 0...1; stepped every frame
     /// rather than animated, so each step is a real size change the list keeps its bottom through
     @State private var reveal: CGFloat = 0
+    /// how joined this bubble is to the one above / below (1 joined, 0 apart), stepped frame by frame when
+    /// a click splits a run or puts it back, so corners round off and gaps open smoothly; nil until changed
+    @State private var joinTop: CGFloat?
+    @State private var joinBottom: CGFloat?
+    @State private var topTask: Task<Void, Never>?
+    @State private var bottomTask: Task<Void, Never>?
     @State private var revealTask: Task<Void, Never>?
     /// "seen by" as last shown, kept while it folds away
     @State private var shownSeen: [ReadReceipt]?
@@ -161,11 +171,14 @@ struct MessageRow: View, Equatable {
     @State private var pendingClick: Task<Void, Never>?
     /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 6 pt
     static let reactionRoom: CGFloat = 18
+    /// How a click unfolds, measured off the phone app: about 0.3 s, quick at first and settling gently.
+    static let clickDuration: Double = 0.3
+    static func clickEase(_ t: Double) -> Double { 1 - pow(1 - t, 3) }
     /// most pictures in a row of readers before the rest becomes "+N"
     static let maxSeenAvatars = 8
 
     private var incomingColor: Color { theme.incomingSolid(scheme) }
-    private var metaColor: Color { theme.hasBackground ? theme.secondaryTextColor : .secondary }
+    private var metaColor: Color { theme.metaText(scheme) }
     private var side: HorizontalAlignment { msg.fromMe ? .trailing : .leading }
     private var hasReactions: Bool { msg.reactions?.isEmpty == false }
 
@@ -206,20 +219,21 @@ struct MessageRow: View, Equatable {
             if layout.showName && !msg.fromMe {
                 Text(conv.displayName(msg.sender, fallback: msg.senderName))
                     .font(.caption).foregroundStyle(metaColor)
-                    .padding(.leading, 12 + 28 + 8 + 4)
+                    .padding(.leading, Self.avatarLeading + Self.avatarSize + 8 + 4)
                     .padding(.top, 6)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 if msg.fromMe { Spacer(minLength: 80) }
-                if !msg.fromMe { avatarSlot.padding(.leading, 12).padding(.bottom, hasReactions ? Self.reactionRoom : 0) }
+                if !msg.fromMe { avatarSlot.padding(.leading, Self.avatarLeading).padding(.bottom, hasReactions ? Self.reactionRoom : 0) }
                 VStack(alignment: side, spacing: 3) {
                     if let reply = msg.replyTo { replyQuote(reply) }
                     HStack(alignment: .center, spacing: 6) {
                         if msg.fromMe { actions }
                         MaxWidth(max: 440) { content }
                             .scaleEffect(highlighted ? 1.08 : 1, anchor: msg.fromMe ? .trailing : .leading)
-                            // a clicked message dims a little while its time and "seen by" show
-                            .brightness(highlighted ? 0.16 : -0.08 * reveal)
+                            // a clicked message of mine dims a little while its time and "seen by" show; someone else's
+                            // stays as it is, like on the phone
+                            .brightness(highlighted ? 0.16 : (msg.fromMe ? -0.08 * reveal : 0))
                             .animation(.spring(response: 0.32, dampingFraction: 0.55), value: highlighted)
                             .simultaneousGesture(TapGesture().onEnded { bubbleClicked() })
                             .overlay(alignment: msg.fromMe ? .bottomLeading : .bottomTrailing) { reactionsBadge }
@@ -230,7 +244,7 @@ struct MessageRow: View, Equatable {
                 }
                 if !msg.fromMe { Spacer(minLength: 80) }
             }
-            .padding(.trailing, msg.fromMe ? Self.trailingLane : 0)
+            .padding(.trailing, msg.fromMe ? Self.sideMargin : 0)
             // like the phone app: the words go between the bubble and its receipts
             // nothing to add when nobody else has seen it (the last one of mine already says "Sent"); an empty
             // line would only push that word away
@@ -240,18 +254,29 @@ struct MessageRow: View, Equatable {
             footer
         }
         .onChange(of: showTime, initial: true) { _, shown in unfold(shown) }
+        // remember where each starts, so the first change after the row appears eases from there too
+        .onChange(of: layout.firstInGroup, initial: true) { _, first in
+            guard let from = joinTop else { joinTop = first ? 0 : 1; return }
+            topTask?.cancel()
+            topTask = ease(from: from, to: first ? 0 : 1) { joinTop = $0 }
+        }
+        .onChange(of: layout.lastInGroup, initial: true) { _, last in
+            guard let from = joinBottom else { joinBottom = last ? 0 : 1; return }
+            bottomTask?.cancel()
+            bottomTask = ease(from: from, to: last ? 0 : 1) { joinBottom = $0 }
+        }
         .onChange(of: seenBy) { _, s in if let s { shownSeen = s } }
         // like the phone app: about 10 pt between people, 2 pt between one person's bubbles
-        .padding(.top, layout.firstInGroup ? 10 : 2)
+        .padding(.top, 2 + 8 * (1 - topJoin))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
 
     @ViewBuilder private var avatarSlot: some View {
         if layout.showAvatar {
-            Avatar(path: msg.senderAvatar, name: msg.senderName, size: 28)
+            Avatar(path: msg.senderAvatar, name: msg.senderName, size: Self.avatarSize)
         } else {
-            Color.clear.frame(width: 28, height: 28)
+            Color.clear.frame(width: Self.avatarSize, height: Self.avatarSize)
         }
     }
 
@@ -284,15 +309,33 @@ struct MessageRow: View, Equatable {
         return n.split(separator: " ").first.map(String.init) ?? n
     }
 
+    private var topJoin: CGFloat { joinTop ?? (layout.firstInGroup ? 0 : 1) }
+    private var bottomJoin: CGFloat { joinBottom ?? (layout.lastInGroup ? 0 : 1) }
+
+    /// Steps a join value in step with the time unfolding (see `unfold`).
+    private func ease(from: CGFloat, to: CGFloat, set: @escaping (CGFloat) -> Void) -> Task<Void, Never>? {
+        guard from != to else { set(to); return nil }
+        return Task { @MainActor in
+            let start = Date(), duration = MessageRow.clickDuration
+            while !Task.isCancelled {
+                let t = min(Date().timeIntervalSince(start) / duration, 1)
+                let eased = MessageRow.clickEase(t)
+                set(from + (to - from) * eased)
+                if t >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+        }
+    }
+
     private var bubbleShape: UnevenRoundedRectangle {
         let big: CGFloat = 18, small: CGFloat = 5
+        let top = msg.replyTo != nil ? big : small + (big - small) * (1 - topJoin)
+        let bottom = small + (big - small) * (1 - bottomJoin)
         if msg.fromMe {
             return UnevenRoundedRectangle(topLeadingRadius: big, bottomLeadingRadius: big,
-                                          bottomTrailingRadius: layout.lastInGroup ? big : small,
-                                          topTrailingRadius: layout.firstInGroup || msg.replyTo != nil ? big : small)
+                                          bottomTrailingRadius: bottom, topTrailingRadius: top)
         }
-        return UnevenRoundedRectangle(topLeadingRadius: layout.firstInGroup || msg.replyTo != nil ? big : small,
-                                      bottomLeadingRadius: layout.lastInGroup ? big : small,
+        return UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                       bottomTrailingRadius: big, topTrailingRadius: big)
     }
 
@@ -603,10 +646,10 @@ struct MessageRow: View, Equatable {
         revealTask?.cancel()
         guard from != to else { return }
         revealTask = Task { @MainActor in
-            let start = Date(), duration = 0.25
+            let start = Date(), duration = MessageRow.clickDuration
             while !Task.isCancelled {
                 let t = min(Date().timeIntervalSince(start) / duration, 1)
-                let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+                let eased = MessageRow.clickEase(t)
                 reveal = from + (to - from) * eased
                 if t >= 1 { break }
                 try? await Task.sleep(for: .milliseconds(8))
@@ -649,8 +692,8 @@ struct MessageRow: View, Equatable {
                 .contentShape(Rectangle())
                 .onTapGesture { onToggleTime() }
             }
-            .padding(.leading, msg.fromMe ? 0 : 48)
-            .padding(.trailing, MessageRow.trailingLane)
+            .padding(.leading, msg.fromMe ? 0 : MessageRow.avatarLeading + MessageRow.avatarSize + 8)
+            .padding(.trailing, MessageRow.sideMargin)
             .padding(.top, 1)
         }
     }
@@ -666,7 +709,7 @@ struct MessageRow: View, Equatable {
                 // shrink for a moment before growing, which jolted the list
                 if msg.fromMe && !layout.showStatus { Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").foregroundStyle(metaColor) }
             } else if !isGroupChat {
-                Text("Wyświetlono").foregroundStyle(theme.accent)
+                Text("Wyświetlono").foregroundStyle(metaColor)
             } else {
                 Group {
                     if readers.count >= seenTotal {
@@ -683,8 +726,10 @@ struct MessageRow: View, Equatable {
         .multilineTextAlignment(.trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 80)
-        .padding(.trailing, MessageRow.trailingLane + 12)
-        .padding(.top, 2)
+        .padding(.trailing, MessageRow.sideMargin + 12)
+        // close under the bubble, like the phone app; under a reaction the pill already hangs into that
+        // room, so the words go right under it
+        .padding(.top, hasReactions ? -4 : 0)
     }
 
     /// "A, B i C"; past `max` names the rest becomes a count: "A, B, C +12".

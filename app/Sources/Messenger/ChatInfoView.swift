@@ -102,7 +102,7 @@ struct ChatInfoView: View {
             // the last card ends as far from the bottom as the cards are from the sides
             .padding(.horizontal, 12)
             .padding(.bottom, 12)
-            .thinScrollBar(lane: 12)
+            .noScrollBar()
         }
     }
 
@@ -301,7 +301,7 @@ struct ChatInfoView: View {
                 }
             }
             .padding(8)
-            .thinScrollBar(lane: 12)
+            .noScrollBar()
         }
     }
 
@@ -337,7 +337,7 @@ struct ChatInfoView: View {
                 }
             }
             .padding(8)
-            .thinScrollBar(lane: 12)
+            .noScrollBar()
         }
     }
 
@@ -642,7 +642,7 @@ struct ThemePickerPage: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(14)
-            .thinScrollBar(lane: 12)
+            .noScrollBar()
         }
         .onChange(of: conv.roomID) { pending = nil }
     }
@@ -756,7 +756,7 @@ struct NicknamesPage: View {
                     .padding(10)
             }
             .padding(6)
-            .thinScrollBar(lane: 12)
+            .noScrollBar()
         }
         .onExitCommand { editing = nil }
     }
@@ -812,7 +812,7 @@ struct MediaPage: View {
                     }
                     footer
                   }
-                  .thinScrollBar(lane: 12)
+                  .noScrollBar()
                 }
             }
         }
