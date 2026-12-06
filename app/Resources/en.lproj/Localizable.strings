@@ -175,6 +175,7 @@
 "Pokazuj powiadomienia o nowych wiadomościach" = "Show notifications for new messages";
 "Pokazuj treść wiadomości w powiadomieniu" = "Show message text in notifications";
 "Dźwięk" = "Sound";
+"Głośność" = "Volume";
 "Dźwięk nowych wiadomości" = "Sound for new messages";
 "Liczba nieprzeczytanych czatów na ikonie w Docku" = "Unread chat count on the Dock icon";
 "Powiadomienia o nowych wiadomościach" = "New message notifications";

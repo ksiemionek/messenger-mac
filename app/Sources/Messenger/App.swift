@@ -297,7 +297,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     @MainActor static func play(_ name: String) {
         guard Date().timeIntervalSince(lastSound) > 1 else { return }
         lastSound = Date()
-        NSSound(named: NSSound.Name(name))?.play()
+        preview(name)
+    }
+
+    /// Plays a sound at the volume chosen in Settings (on top of the Mac's own volume).
+    @MainActor static func preview(_ name: String) {
+        guard let s = NSSound(named: NSSound.Name(name))?.copy() as? NSSound else { return }
+        s.volume = Float(UserDefaults.standard.double(forKey: PrefKey.notifVolume))
+        s.play()
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

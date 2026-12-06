@@ -155,6 +155,8 @@ struct MessageRow: View, Equatable {
     @State private var hovering = false
     @State private var showPicker = false
     @State private var showReactors = false
+    /// the reaction pill's width, for the gap cut around it out of the bubble
+    @State private var pillWidth: CGFloat = 0
     /// how far the clicked-message extras (time, "seen by") are unfolded, 0...1; stepped every frame
     /// rather than animated, so each step is a real size change the list keeps its bottom through
     @State private var reveal: CGFloat = 0
@@ -169,8 +171,12 @@ struct MessageRow: View, Equatable {
     @State private var shownSeen: [ReadReceipt]?
     /// a single click waiting to see whether a second one makes it a double click
     @State private var pendingClick: Task<Void, Never>?
-    /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 6 pt
-    static let reactionRoom: CGFloat = 18
+    /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 5 pt
+    static let reactionRoom: CGFloat = 15
+    /// the reaction pill's height
+    static let pillHeight: CGFloat = 20
+    /// space between a reaction pill and the bubble it sits on
+    static let reactionGap: CGFloat = 2.5
     /// How a click unfolds, measured off the phone app: about 0.3 s, quick at first and settling gently.
     static let clickDuration: Double = 0.3
     static func clickEase(_ t: Double) -> Double { 1 - pow(1 - t, 3) }
@@ -181,6 +187,8 @@ struct MessageRow: View, Equatable {
     private var metaColor: Color { theme.metaText(scheme) }
     private var side: HorizontalAlignment { msg.fromMe ? .trailing : .leading }
     private var hasReactions: Bool { msg.reactions?.isEmpty == false }
+    /// Reactions sit on a bubble's right-hand corner, just inside its edge, on everyone's messages alike.
+    private var reactionX: CGFloat { -2 }
 
     @ViewBuilder var body: some View {
         if msg.isSystem { systemLine } else { bubbleBody }
@@ -230,13 +238,27 @@ struct MessageRow: View, Equatable {
                     HStack(alignment: .center, spacing: 6) {
                         if msg.fromMe { actions }
                         MaxWidth(max: 440) { content }
+                            // a thin gap of the chat's own background around the reaction pill, as on the phone:
+                            // the pill's outline, a little larger, cut out of the bubble under it
+                            .mask {
+                                Rectangle().overlay(alignment: .bottomTrailing) {
+                                    if hasReactions && pillWidth > 0 {
+                                        let g = Self.reactionGap
+                                        Capsule()
+                                            .frame(width: pillWidth + 2 * g, height: Self.pillHeight + 2 * g)
+                                            .offset(x: reactionX + g, y: Self.reactionRoom + g)
+                                            .blendMode(.destinationOut)
+                                    }
+                                }
+                                .compositingGroup()
+                            }
                             .scaleEffect(highlighted ? 1.08 : 1, anchor: msg.fromMe ? .trailing : .leading)
                             // a clicked message of mine dims a little while its time and "seen by" show; someone else's
                             // stays as it is, like on the phone
                             .brightness(highlighted ? 0.16 : (msg.fromMe ? -0.08 * reveal : 0))
                             .animation(.spring(response: 0.32, dampingFraction: 0.55), value: highlighted)
                             .simultaneousGesture(TapGesture().onEnded { bubbleClicked() })
-                            .overlay(alignment: msg.fromMe ? .bottomLeading : .bottomTrailing) { reactionsBadge }
+                            .overlay(alignment: .bottomTrailing) { reactionsBadge }
                             .contextMenu { menuItems }
                             .padding(.bottom, hasReactions ? Self.reactionRoom : 0)
                         if !msg.fromMe { actions }
@@ -519,23 +541,25 @@ struct MessageRow: View, Equatable {
             let total = reactions.reduce(0) { $0 + $1.count }
             Button { showReactors.toggle() } label: {
                 HStack(spacing: 1) {
-                    ForEach(reactions.prefix(3), id: \.key) { r in Text(r.key).font(.system(size: 14)) }
+                    ForEach(reactions.prefix(3), id: \.key) { r in Text(r.key).font(.system(size: 12)) }
                     if total > 1 {
-                        Text("\(total)").font(.system(size: 12, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(scheme == .dark ? Color.white.opacity(0.9) : Color.primary.opacity(0.75))
+                        Text("\(total)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(theme.incomingTextColor.opacity(0.9))
                             .padding(.leading, 3)
                     }
                 }
-                .padding(.horizontal, total > 1 ? 7 : 5).frame(height: 24)
+                .padding(.horizontal, total > 1 ? 6 : 4).frame(height: Self.pillHeight)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
                 .background {
                     // flat, no outline: a shadow reads as a dark ring on themed backgrounds
-                    Capsule().fill(theme.reactionPill ?? (scheme == .dark ? Color(white: 0.2) : .white))
+                    // the other person's bubble colour, on their messages and on mine alike, as on the phone
+                    Capsule().fill(incomingColor)
                         .shadow(color: .black.opacity(scheme == .dark || theme.hasBackground ? 0 : 0.15), radius: 1.5, y: 0.5)
                 }
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .offset(x: msg.fromMe ? -4 : 4, y: Self.reactionRoom)
+            .offset(x: reactionX, y: Self.reactionRoom)
             .help("Kto zareagował")
             .floatingPanel(isPresented: $showReactors) {
                 ReactionsListView(reactions: msg.reactions ?? [], me: conv.app.status?.user, onRemove: { key in

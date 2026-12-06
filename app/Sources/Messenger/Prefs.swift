@@ -10,6 +10,7 @@ enum PrefKey {
     static let notifSound = "notifSound"
     static let notifSoundName = "notifSoundName"
     static let notifBadge = "notifBadge"
+    static let notifVolume = "notifVolume"
     /// the first-launch question about notifications has been answered
     static let notifAsked = "notifAsked"
     static let notifPreview = "notifPreview"
@@ -31,6 +32,7 @@ enum Prefs {
             // by default a new message only makes a sound: no banners and no count on the Dock icon
             PrefKey.notifEnabled: false,
             PrefKey.notifBadge: false,
+            PrefKey.notifVolume: 1.0,
             PrefKey.notifSound: true,
             PrefKey.notifSoundName: "Bottle",
             PrefKey.notifPreview: true,
@@ -304,6 +306,7 @@ private struct NotificationSettings: View {
     @AppStorage(PrefKey.notifPreview) private var preview = true
     @AppStorage(PrefKey.notifSoundName) private var soundName = "Bottle"
     @AppStorage(PrefKey.notifBadge) private var badge = false
+    @AppStorage(PrefKey.notifVolume) private var volume = 1.0
 
     /// the Mac's own alert sounds
     private static let sounds: [String] = {
@@ -319,7 +322,16 @@ private struct NotificationSettings: View {
             }
             .disabled(!sound)
             // heard as it's picked
-            .onChange(of: soundName) { _, n in NSSound(named: NSSound.Name(n))?.play() }
+            .onChange(of: soundName) { _, n in Notifier.preview(n) }
+            LabeledContent("Głośność") {
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                    // heard once let go, at the new level
+                    Slider(value: $volume, in: 0.05...1) { editing in if !editing { Notifier.preview(soundName) } }
+                    Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                }
+            }
+            .disabled(!sound)
             Toggle("Pokazuj powiadomienia o nowych wiadomościach", isOn: $enabled)
                 .onChange(of: enabled) { _, on in if on { Notifier.requestBanners() } }
             Toggle("Pokazuj treść wiadomości w powiadomieniu", isOn: $preview).disabled(!enabled)
