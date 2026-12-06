@@ -22,9 +22,9 @@ final class Updater {
     private(set) var available: Release?
     private(set) var state: State = .idle
     /// the "Aktualizacja dostępna" bar was closed for this version
-    var dismissedVersion: String? {
-        get { UserDefaults.standard.string(forKey: "updateDismissed") }
-        set { UserDefaults.standard.set(newValue, forKey: "updateDismissed") }
+    /// (stored, not read through to UserDefaults, so closing the bar redraws it away at once)
+    var dismissedVersion: String? = UserDefaults.standard.string(forKey: "updateDismissed") {
+        didSet { UserDefaults.standard.set(dismissedVersion, forKey: "updateDismissed") }
     }
 
     @ObservationIgnored private var timer: Timer?

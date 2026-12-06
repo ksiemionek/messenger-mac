@@ -119,7 +119,7 @@ struct SidebarView: View {
     private var list: some View {
         ScrollViewReader { proxy in
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
+            LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(app.filteredRooms) { room in
                     RoomRow(room: room, typing: !app.typingNames(in: room.roomId).isEmpty,
                             selected: app.selectedRoomID == room.roomId, compact: compact)
@@ -322,6 +322,7 @@ struct UpdateBanner: View {
                         .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
                     Button { updater.dismissedVersion = r.version } label: {
                         Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                            .frame(width: 22, height: 22).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Ukryj")
                 }
