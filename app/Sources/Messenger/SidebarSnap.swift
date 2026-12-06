@@ -28,6 +28,11 @@ import ObjectiveC
         }
         installed = true
         SidebarGlass.install(splitView)
+        // whatever else moves the divider (SwiftUI restoring the width it noted mid-slide, quick drags
+        // back and forth) must not leave the list stuck between the two widths
+        NotificationCenter.default.addObserver(forName: NSSplitView.didResizeSubviewsNotification, object: splitView, queue: .main) { [weak splitView] _ in
+            MainActor.assumeIsolated { if let splitView { settle(splitView) } }
+        }
         let cls: AnyClass = object_getClass(controller)!
         let sel = #selector(NSSplitViewDelegate.splitView(_:constrainSplitPosition:ofSubviewAt:))
         typealias Fn = @convention(c) (AnyObject, Selector, NSSplitView, CGFloat, Int) -> CGFloat
@@ -107,7 +112,28 @@ import ObjectiveC
         if done {
             glideTimer?.invalidate()
             glideTimer = nil
+            settle(sv)
         }
+    }
+
+    /// A list left between the avatars-only and the full width — the mouse let go mid-slide and the
+    /// split view (or SwiftUI) kept that position, so the avatars sat off-centre in a too-wide strip —
+    /// is taken on to the nearer of the two, once nothing is moving it any more.
+    private static func settle(_ sv: NSSplitView) {
+        guard glideTimer == nil, !stepping, let w = sv.arrangedSubviews.first?.frame.width,
+              w > compactWidth + 0.5, w < fullWidth - 0.5 else { return }
+        // still being dragged: look again once the mouse is up
+        if NSEvent.pressedMouseButtons != 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak sv] in if let sv { settle(sv) } }
+            return
+        }
+        let limit = sv.bounds.width - sv.dividerThickness - ConversationView.minChatWidth
+        let s = snap(w)
+        let target = s <= limit ? s : compactWidth
+        lastCompact = target == compactWidth
+        stepping = true
+        sv.setPosition(target, ofDividerAt: 0)
+        stepping = false
     }
 
     private static func findSplit(_ view: NSView) -> NSSplitView? {

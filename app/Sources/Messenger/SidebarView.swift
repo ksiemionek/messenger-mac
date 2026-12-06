@@ -48,7 +48,7 @@ struct SidebarView: View {
                 tab("Prośby", count: app.requestCount, on: app.showRequests) { app.showRequests = true }
             }
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
     }
 
     private func tab(_ title: LocalizedStringKey, count: Int = 0, on: Bool, action: @escaping () -> Void) -> some View {
@@ -111,7 +111,7 @@ struct SidebarView: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(Capsule().fill(Color.secondary.opacity(0.12)))
         .padding(.horizontal, 18)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
     }
 
     /// A plain scroll view rather than a List: a List row gets the system's blue context-menu outline,
@@ -119,7 +119,7 @@ struct SidebarView: View {
     private var list: some View {
         ScrollViewReader { proxy in
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(app.filteredRooms) { room in
                     RoomRow(room: room, typing: !app.typingNames(in: room.roomId).isEmpty,
                             selected: app.selectedRoomID == room.roomId, compact: compact)
@@ -172,6 +172,9 @@ struct SidebarView: View {
             }
             // lined up with the search field
             .padding(.horizontal, compact ? 6 : 18)
+            // with no search field above, the narrow strip starts right under the title bar: the same
+            // 6 pt gap keeps the first highlight off its edge
+            .padding(.top, compact ? 6 : 0)
             .padding(.bottom, 8)
             .noScrollBar()
         }
