@@ -172,6 +172,9 @@ struct LoopingVideo: NSViewRepresentable {
         let view = AVPlayerView()
         view.controlsStyle = controls ? .floating : .none
         view.videoGravity = .resizeAspect
+        // a looping GIF in the chat isn't something to pause from the keyboard or AirPods: left to its
+        // default, the view announces itself as what's playing and takes play/pause from YouTube and the like
+        view.updatesNowPlayingInfoCenter = false
         let item = AVPlayerItem(url: url)
         let player = AVQueuePlayer()
         player.isMuted = muted

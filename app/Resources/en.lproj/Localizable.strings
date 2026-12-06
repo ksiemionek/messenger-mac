@@ -174,6 +174,16 @@
 "Pojedyncze czaty wyciszysz w ich ustawieniach (ikona ⓘ w nagłówku rozmowy) albo prawym przyciskiem na liście czatów." = "Mute a single chat in its settings (the ⓘ icon in the chat header) or by right-clicking it in the chat list.";
 "Pokazuj powiadomienia o nowych wiadomościach" = "Show notifications for new messages";
 "Pokazuj treść wiadomości w powiadomieniu" = "Show message text in notifications";
+"Dźwięk" = "Sound";
+"Dźwięk nowych wiadomości" = "Sound for new messages";
+"Liczba nieprzeczytanych czatów na ikonie w Docku" = "Unread chat count on the Dock icon";
+"Powiadomienia o nowych wiadomościach" = "New message notifications";
+"Co ma się dziać, gdy ktoś do Ciebie napisze? Zmienisz to później w Ustawieniach." = "What should happen when someone writes to you? You can change this later in Settings.";
+"Tylko dźwięk" = "Sound only";
+"Dźwięk i powiadomienia" = "Sound and notifications";
+"Nic" = "Nothing";
+"Wyślij testowe powiadomienie" = "Send a test notification";
+"Tak wygląda powiadomienie o nowej wiadomości." = "This is what a new message notification looks like.";
 "Pokaż archiwum" = "Show Archive";
 "Pokaż opcje" = "Show options";
 "Pokaż oryginalną wiadomość" = "Show original message";

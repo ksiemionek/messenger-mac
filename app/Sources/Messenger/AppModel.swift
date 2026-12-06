@@ -310,7 +310,7 @@ final class AppModel {
     func updateBadge() {
         pruneHidden()
         let n = rooms.filter { $0.isUnread && !$0.isMuted && !$0.archived && !$0.isRequest && !isHidden($0) }.count
-        NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
+        NSApp.dockTile.badgeLabel = n > 0 && UserDefaults.standard.bool(forKey: PrefKey.notifBadge) ? String(n) : nil
     }
 
     func markRead(_ roomID: String) {

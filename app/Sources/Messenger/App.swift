@@ -223,7 +223,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.app?.trimMemory() }
         }
         UNUserNotificationCenter.current().delegate = Notifier.shared
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        if UserDefaults.standard.bool(forKey: PrefKey.notifEnabled) { Notifier.requestBanners() }
+        if !UserDefaults.standard.bool(forKey: PrefKey.notifAsked) {
+            // once the window is up
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { MainActor.assumeIsolated { Notifier.askOnce() } }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -240,6 +244,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     @MainActor
     func post(roomID: String, roomName: String, isDM: Bool, sender: String, preview: String) {
         let d = UserDefaults.standard
+        // The sound is played here rather than by the notification: a new message can make a sound without
+        // any banner, and on some Macs notification sounds from this app stayed silent. A short NSSound is a
+        // sound effect, not media, so it never becomes what AirPods' play/pause controls.
+        if d.bool(forKey: PrefKey.notifSound) { Notifier.play(d.string(forKey: PrefKey.notifSoundName) ?? "Bottle") }
         guard d.bool(forKey: PrefKey.notifEnabled) else { return }
         let content = UNMutableNotificationContent()
         if isDM || roomName.isEmpty {
@@ -249,11 +257,47 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
             content.subtitle = sender
         }
         content.body = d.bool(forKey: PrefKey.notifPreview) ? loc(preview) : String(localized: "Nowa wiadomość")
-        content.sound = d.bool(forKey: PrefKey.notifSound) ? .default : nil
-        content.threadIdentifier = roomID
-        content.userInfo = ["room_id": roomID]
+        if !roomID.isEmpty {   // the test one from Settings belongs to no chat
+            content.threadIdentifier = roomID
+            content.userInfo = ["room_id": roomID]
+        }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
+    }
+
+    /// Banners only: the sound is the app's own, and the Dock count isn't a notification permission.
+    static func requestBanners() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+    }
+
+    /// Asked on the first launch: what a new message should do. Just a sound unless the user picks more.
+    @MainActor static func askOnce() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: PrefKey.notifAsked) else { return }
+        d.set(true, forKey: PrefKey.notifAsked)
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Powiadomienia o nowych wiadomościach")
+        alert.informativeText = String(localized: "Co ma się dziać, gdy ktoś do Ciebie napisze? Zmienisz to później w Ustawieniach.")
+        alert.addButton(withTitle: String(localized: "Tylko dźwięk"))
+        alert.addButton(withTitle: String(localized: "Dźwięk i powiadomienia"))
+        alert.addButton(withTitle: String(localized: "Nic"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            d.set(true, forKey: PrefKey.notifSound); d.set(false, forKey: PrefKey.notifEnabled)
+        case .alertSecondButtonReturn:
+            d.set(true, forKey: PrefKey.notifSound); d.set(true, forKey: PrefKey.notifEnabled)
+            requestBanners()
+        default:
+            d.set(false, forKey: PrefKey.notifSound); d.set(false, forKey: PrefKey.notifEnabled)
+        }
+    }
+
+    /// several messages at once make one sound, not a burst
+    @MainActor private static var lastSound = Date.distantPast
+    @MainActor static func play(_ name: String) {
+        guard Date().timeIntervalSince(lastSound) > 1 else { return }
+        lastSound = Date()
+        NSSound(named: NSSound.Name(name))?.play()
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
@@ -266,6 +310,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.banner]
     }
 }

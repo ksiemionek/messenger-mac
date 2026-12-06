@@ -891,7 +891,10 @@ struct ThemeImage: View {
         .task(id: path) {
             guard let url = Engine.shared.mediaURL(path) else { return }
             image = await ImageCache.shared.load(url, maxPoint: 1400)
-            if edgeFades, let image { fades = EdgeFades(image) }
+            if edgeFades, let image {
+                fades = EdgeFades(image)
+                if let fades { EdgeFades.bottomColors[path] = fades.bottom.color }
+            }
         }
     }
 }
@@ -901,6 +904,13 @@ struct ThemeImage: View {
 struct EdgeFades {
     let top: Side
     let bottom: Side
+
+    /// The colour each theme picture fades into at its bottom, by path: what the bar under the messages
+    /// shows, so the reply banner above it can take the same solid colour.
+    @MainActor static var bottomColors: [String: Color] {
+        get { EdgeColorStore.shared.colors }
+        set { EdgeColorStore.shared.colors = newValue }
+    }
 
 
     init?(_ image: NSImage) {
@@ -1040,3 +1050,8 @@ final class RowTally {
 }
 
 struct BottomState: Equatable { var bottom: Bool; var height: CGFloat }
+
+@MainActor @Observable final class EdgeColorStore {
+    static let shared = EdgeColorStore()
+    var colors: [String: Color] = [:]
+}

@@ -8,6 +8,10 @@ enum PrefKey {
     static let recentEmoji = "recentEmoji"
     static let notifEnabled = "notifEnabled"
     static let notifSound = "notifSound"
+    static let notifSoundName = "notifSoundName"
+    static let notifBadge = "notifBadge"
+    /// the first-launch question about notifications has been answered
+    static let notifAsked = "notifAsked"
     static let notifPreview = "notifPreview"
     static let appearance = "appearance"
     static let textScale = "textScale"
@@ -24,8 +28,11 @@ enum Prefs {
 
     static func register() {
         UserDefaults.standard.register(defaults: [
-            PrefKey.notifEnabled: true,
+            // by default a new message only makes a sound: no banners and no count on the Dock icon
+            PrefKey.notifEnabled: false,
+            PrefKey.notifBadge: false,
             PrefKey.notifSound: true,
+            PrefKey.notifSoundName: "Bottle",
             PrefKey.notifPreview: true,
             PrefKey.appearance: "system",
             PrefKey.textScale: 1.0,
@@ -292,15 +299,38 @@ private struct GeneralSettings: View {
 }
 
 private struct NotificationSettings: View {
-    @AppStorage(PrefKey.notifEnabled) private var enabled = true
+    @AppStorage(PrefKey.notifEnabled) private var enabled = false
     @AppStorage(PrefKey.notifSound) private var sound = true
     @AppStorage(PrefKey.notifPreview) private var preview = true
+    @AppStorage(PrefKey.notifSoundName) private var soundName = "Bottle"
+    @AppStorage(PrefKey.notifBadge) private var badge = false
+
+    /// the Mac's own alert sounds
+    private static let sounds: [String] = {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: "/System/Library/Sounds")) ?? []
+        return files.filter { $0.hasSuffix(".aiff") }.map { String($0.dropLast(5)) }.sorted()
+    }()
 
     var body: some View {
         Form {
+            Toggle("Dźwięk nowych wiadomości", isOn: $sound)
+            Picker("Dźwięk", selection: $soundName) {
+                ForEach(Self.sounds, id: \.self) { Text($0).tag($0) }
+            }
+            .disabled(!sound)
+            // heard as it's picked
+            .onChange(of: soundName) { _, n in NSSound(named: NSSound.Name(n))?.play() }
             Toggle("Pokazuj powiadomienia o nowych wiadomościach", isOn: $enabled)
-            Toggle("Dźwięk powiadomień", isOn: $sound).disabled(!enabled)
+                .onChange(of: enabled) { _, on in if on { Notifier.requestBanners() } }
             Toggle("Pokazuj treść wiadomości w powiadomieniu", isOn: $preview).disabled(!enabled)
+            Toggle("Liczba nieprzeczytanych czatów na ikonie w Docku", isOn: $badge)
+                .onChange(of: badge) { AppModel.shared.updateBadge() }
+            // to hear what a new message sounds like without waiting for one
+            Button("Wyślij testowe powiadomienie") {
+                Notifier.shared.post(roomID: "", roomName: "Messenger", isDM: true, sender: "Messenger",
+                                     preview: String(localized: "Tak wygląda powiadomienie o nowej wiadomości."))
+            }
+            .disabled(!enabled && !sound)
             Text("Pojedyncze czaty wyciszysz w ich ustawieniach (ikona ⓘ w nagłówku rozmowy) albo prawym przyciskiem na liście czatów.")
                 .font(.caption).foregroundStyle(.secondary)
         }

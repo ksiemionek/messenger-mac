@@ -363,8 +363,11 @@ struct MessageRow: View, Equatable {
     private func mediaSize(_ m: MediaInfo, maxW: CGFloat = 300, maxH: CGFloat = 340) -> CGSize {
         let w = CGFloat(m.width ?? 0), h = CGFloat(m.height ?? 0)
         guard w > 0, h > 0 else { return CGSize(width: 240, height: 240) }
-        let scale = min(maxW / w, maxH / h, 1)
-        return CGSize(width: max(w * scale, 60), height: max(h * scale, 60))
+        // fits within maxW × maxH; a small picture is grown towards 60 pt on its short side, as far as the
+        // limits allow, always keeping its shape: a strip of text stays a strip rather than being cropped
+        let fit = min(maxW / w, maxH / h, 1)
+        let scale = min(max(fit, 60 / min(w, h)), maxW / w, maxH / h)
+        return CGSize(width: w * scale, height: h * scale)
     }
 
     @ViewBuilder private func mediaView(_ m: MediaInfo) -> some View {
@@ -384,7 +387,8 @@ struct MessageRow: View, Equatable {
             // shrinks with the chat (e.g. when the info panel opens) instead of overflowing it
             .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
             .frame(maxWidth: size.width)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            // a thin strip gets gentler corners, so its ends aren't rounded away
+            .clipShape(RoundedRectangle(cornerRadius: min(16, min(size.width, size.height) / 3)))
             .onTapGesture { onOpenImage(m.url) }
         case "video":
             let size = mediaSize(m)

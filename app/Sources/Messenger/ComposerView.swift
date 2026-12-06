@@ -75,7 +75,9 @@ struct ComposerView: View {
     /// What the bar looks like under a theme, as a plain colour: the bottom of the theme's background
     /// behind a wallpaper, else the composer colour; without a theme the window shows through, as under the bar.
     private var accessoryFill: Color {
-        (theme.hasBackground ? theme.background?.last ?? theme.composer : theme.composer) ?? .clear
+        // a picture's bar shows the colour the picture fades into, which needn't be the theme's own
+        if let img = theme.backgroundImage, let c = EdgeFades.bottomColors[img] { return c }
+        return (theme.hasBackground ? theme.background?.last ?? theme.composer : theme.composer) ?? .clear
     }
 
     @ViewBuilder private var inputArea: some View {

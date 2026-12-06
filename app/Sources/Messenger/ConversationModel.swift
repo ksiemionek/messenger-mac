@@ -70,7 +70,7 @@ final class ConversationModel {
         do {
             let resp = try await Engine.shared.request("GET", path + "/messages", query: ["limit": String(max(pageSize, messages.count))], as: MessagesResponse.self)
             let hadMessages = !messages.isEmpty
-            messages = resp.messages
+            messages = resp.messages.uniqued
             receipts = resp.receipts
             isLoaded = true
             if !hadMessages { bottomVersion += 1 }
@@ -134,7 +134,7 @@ final class ConversationModel {
             if resp == nil && older.isEmpty { reachedStart = true }
         }
         let existing = Set(messages.map(\.eventId))
-        let fresh = older.filter { !existing.contains($0.eventId) }
+        let fresh = older.uniqued.filter { !existing.contains($0.eventId) }
         if fresh.isEmpty, older.count < pageSize { reachedStart = true }
         messages.insert(contentsOf: fresh, at: 0)
     }
@@ -166,7 +166,7 @@ final class ConversationModel {
             guard let older = (try? await Engine.shared.request("GET", path + "/messages", query: q, as: MessagesResponse.self))?.messages,
                   !older.isEmpty else { return false }
             let existing = Set(messages.map(\.eventId))
-            messages.insert(contentsOf: older.filter { !existing.contains($0.eventId) }, at: 0)
+            messages.insert(contentsOf: older.uniqued.filter { !existing.contains($0.eventId) }, at: 0)
         }
         return messages.contains(where: { $0.eventId == eventID })
     }
@@ -436,5 +436,15 @@ final class ConversationModel {
         }
         receiptsCache = (key, value)
         return value
+    }
+}
+
+extension Array where Element == Message {
+    /// The engine now and then hands back the same message twice. The list is keyed by event id, and a
+    /// repeated id leaves the lazy stack with a blank hole where the row should be; at the bottom of a
+    /// chat that hole is all that's on screen, and the chat looked empty until a new message moved it on.
+    var uniqued: [Message] {
+        var seen = Set<String>()
+        return filter { seen.insert($0.eventId).inserted }
     }
 }
