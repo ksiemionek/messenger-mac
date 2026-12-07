@@ -171,6 +171,8 @@ struct MessageRow: View, Equatable {
     @State private var shownSeen: [ReadReceipt]?
     /// a single click waiting to see whether a second one makes it a double click
     @State private var pendingClick: Task<Void, Never>?
+    /// when a link in this message was last opened: that click isn't also a click on the message
+    @State private var linkOpenedAt = Date.distantPast
     /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 5 pt
     static let reactionRoom: CGFloat = 15
     /// the reaction pill's height
@@ -363,6 +365,7 @@ struct MessageRow: View, Equatable {
 
     private var textBubble: some View {
         Text(linkified(msg.body))
+            .environment(\.openURL, OpenURLAction { _ in linkOpenedAt = Date(); return .systemAction })
             .font(.system(size: 14.5 * textScale))
             .italic(msg.kind == "emote")
             .foregroundStyle(msg.fromMe ? theme.outgoingText : theme.incomingTextColor)
@@ -458,6 +461,7 @@ struct MessageRow: View, Equatable {
 
     private func linkCard(_ link: LinkPreview) -> some View {
         Button {
+            linkOpenedAt = Date()
             if let u = URL(string: link.url) { NSWorkspace.shared.open(u) }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
@@ -625,6 +629,7 @@ struct MessageRow: View, Equatable {
             try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
             guard !Task.isCancelled else { return }
             pendingClick = nil
+            if Date().timeIntervalSince(linkOpenedAt) < 1 { return }
             onToggleTime()
         }
     }
@@ -690,27 +695,37 @@ struct MessageRow: View, Equatable {
 
     // MARK: footer
 
+    @ViewBuilder private func footerWords(edited: Bool, failed: Bool) -> some View {
+        if edited { Text("Edytowano").font(.caption2).foregroundStyle(metaColor) }
+        if failed {
+            Label(msg.error.map { "Nie wysłano: \(loc($0))" } ?? "Nie wysłano", systemImage: "exclamationmark.circle.fill")
+                .font(.caption2).foregroundStyle(.red).lineLimit(1)
+        } else if layout.showStatus && layout.readers.isEmpty {
+            Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
+        }
+    }
+
     @ViewBuilder private var footer: some View {
         let edited = msg.edited && !msg.deleted
         let failed = msg.status == "failed"
         let readers = layout.readers
-        if edited || failed || layout.showStatus || !readers.isEmpty {
+        if msg.fromMe && readers.isEmpty && (edited || failed || layout.showStatus) {
+            // nobody's pictures on this row: laid out exactly like the "Seen" line, so "Sent" ends where "Seen" does
+            HStack(spacing: 4) { footerWords(edited: edited, failed: failed) }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, 80)
+                .padding(.trailing, MessageRow.sideMargin + 12)
+                .padding(.top, 1)
+        } else if edited || failed || layout.showStatus || !readers.isEmpty {
             HStack(spacing: 4) {
                 if msg.fromMe { Spacer() }
                 // like the phone app: the words line up with the bubble's text, not its rounded edge
-                HStack(spacing: 4) {
-                    if edited { Text("Edytowano").font(.caption2).foregroundStyle(metaColor) }
-                    if failed {
-                        Label(msg.error.map { "Nie wysłano: \(loc($0))" } ?? "Nie wysłano", systemImage: "exclamationmark.circle.fill")
-                            .font(.caption2).foregroundStyle(.red).lineLimit(1)
-                    } else if layout.showStatus && layout.readers.isEmpty {
-                        Text(msg.status == "sending" ? "Wysyłanie…" : "Wysłano").font(.caption2).foregroundStyle(metaColor)
-                    }
-                }
+                HStack(spacing: 4) { footerWords(edited: edited, failed: failed) }
                 .padding(msg.fromMe ? .trailing : .leading, msg.fromMe && !readers.isEmpty ? 0 : 12)
                 // read receipts always sit at the right edge, like in Messenger, whoever sent the message
                 if !msg.fromMe { Spacer() }
-                HStack(spacing: 4) {
+                // no empty slot when nobody has seen it, so "Sent" lines up with "Seen" under other messages
+                if !readers.isEmpty { HStack(spacing: 4) {
                     // the same pictures, order and limit as the "seen by" row, so clicking only adds the words
                     ForEach(readers.prefix(Self.maxSeenAvatars), id: \.userId) { r in
                         Avatar(path: r.avatar, name: r.name, size: 14).help("Wyświetlone przez: \(r.name)")
@@ -720,7 +735,7 @@ struct MessageRow: View, Equatable {
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { onToggleTime() }
+                .onTapGesture { onToggleTime() } }
             }
             .padding(.leading, msg.fromMe ? 0 : MessageRow.avatarLeading + MessageRow.avatarSize + 8)
             .padding(.trailing, MessageRow.sideMargin)

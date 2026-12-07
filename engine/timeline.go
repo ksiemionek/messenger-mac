@@ -407,6 +407,12 @@ func (lm *LocalMatrix) cook(ctx context.Context, e *StoredEvent, related []*Stor
 		return m
 	}
 	content := e.Content
+	// a message that first arrived undecryptable is replaced by its real content once it decrypts;
+	// that replacement isn't an edit by the sender
+	var placeholder struct {
+		Undecryptable bool `json:"fi.mau.meta.undecryptable"`
+	}
+	_ = json.Unmarshal(e.Content, &placeholder)
 	reactions := make(map[string]*Reaction)
 	var order []string
 	for _, r := range related {
@@ -419,8 +425,13 @@ func (lm *LocalMatrix) cook(ctx context.Context, e *StoredEvent, related []*Stor
 				NewContent json.RawMessage `json:"m.new_content"`
 			}
 			if json.Unmarshal(r.Content, &c) == nil && c.NewContent != nil {
+				if placeholder.Undecryptable {
+					// the first replacement only reveals the message; any later one is a real edit
+					placeholder.Undecryptable = false
+				} else {
+					m.Edited = true
+				}
 				content = c.NewContent
-				m.Edited = true
 			}
 		case "m.annotation":
 			var c event.ReactionEventContent

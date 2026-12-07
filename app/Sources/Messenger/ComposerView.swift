@@ -164,9 +164,11 @@ struct ComposerView: View {
                         }
                         let s = conv.mentionSuggestions
                         if !s.isEmpty { conv.pickMention(s[min(conv.mentionIndex, s.count - 1)]); return .handled }
-                        conv.send()
-                        return .handled
+                        // left to the text field: while macOS shows a suggestion under the word (an emoji for
+                        // "polska", a correction), Return takes the suggestion; otherwise the field submits
+                        return .ignored
                     }
+                    .onSubmit { conv.send() }
                     .onKeyPress(.tab) {
                         let s = conv.mentionSuggestions
                         guard !s.isEmpty else { return .ignored }

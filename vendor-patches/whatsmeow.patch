@@ -1,0 +1,39 @@
+diff --git a/retry.go b/retry.go
+index 9051e6f..2d637e7 100644
+--- a/retry.go
++++ b/retry.go
+@@ -20,6 +20,7 @@ import (
+ 	"go.mau.fi/libsignal/groups"
+ 	"go.mau.fi/libsignal/keys/prekey"
+ 	"go.mau.fi/libsignal/protocol"
++	"go.mau.fi/libsignal/signalerror"
+ 	"google.golang.org/protobuf/proto"
+ 
+ 	waBinary "go.mau.fi/whatsmeow/binary"
+@@ -359,6 +360,26 @@ func (cli *Client) handleRetryReceipt(ctx context.Context, receipt *events.Recei
+ 			},
+ 			FutureProof: waCommon.FutureProofBehavior_PLACEHOLDER.Enum(),
+ 		}, fbSKDM, fbDSM, receipt.Sender, bundle, encAttrs)
++		// Messenger devices sometimes put a bundle that fails its signature check in the retry receipt
++		// (seen after the other side reinstalled); the server's copy of their keys is fine, so use that
++		if errors.Is(err, signalerror.ErrInvalidSignature) && hasKeys {
++			cli.Log.Warnf("Prekey bundle in retry receipt from %s has an invalid signature, fetching it from the server", receipt.Sender)
++			var keys map[types.JID]preKeyResp
++			if keys, err = cli.fetchPreKeys(ctx, []types.JID{receipt.Sender}); err == nil {
++				if bundle, err = keys[receipt.Sender].bundle, keys[receipt.Sender].err; err == nil && bundle == nil {
++					err = fmt.Errorf("didn't get prekey bundle for %s", receipt.Sender)
++				}
++			}
++			if err == nil {
++				encrypted, err = cli.encryptMessageForDeviceV3(ctx, &waMsgTransport.MessageTransport_Payload{
++					ApplicationPayload: &waCommon.SubProtocol{
++						Payload: plaintext,
++						Version: proto.Int32(FBMessageApplicationVersion),
++					},
++					FutureProof: waCommon.FutureProofBehavior_PLACEHOLDER.Enum(),
++				}, fbSKDM, fbDSM, receipt.Sender, bundle, encAttrs)
++			}
++		}
+ 	}
+ 	if err != nil {
+ 		return fmt.Errorf("failed to encrypt message for retry: %w", err)

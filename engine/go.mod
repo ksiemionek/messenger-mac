@@ -64,3 +64,4 @@ require (
 replace go.mau.fi/mautrix-meta => ../../vendor-src/meta
 
 replace github.com/imroc/req/v3 => github.com/beeper/req/v3 v3.0.0-20261112020631-42bebc180e13
+replace go.mau.fi/whatsmeow => ../../vendor-src/whatsmeow
