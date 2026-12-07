@@ -619,6 +619,8 @@ struct MessageRow: View, Equatable {
             conv.react(msg, first)
             return
         }
+        // a click on a picture or video opens or plays it; it doesn't also bring up the time and "seen by"
+        if msg.kind == "image" || msg.kind == "video" { return }
         pendingClick = Task { @MainActor in
             try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
             guard !Task.isCancelled else { return }
