@@ -152,6 +152,12 @@ struct ComposerView: View {
                     .lineLimit(1...5)
                     .focused($focused)
                     .onChange(of: conv.draft) { old, new in
+                        if new.count == old.count + 1, new.hasPrefix(old),
+                           UserDefaults.standard.bool(forKey: PrefKey.emoticons),
+                           let swapped = Emoticons.replaceTrailing(new) {
+                            conv.draft = swapped
+                            return
+                        }
                         conv.draftChanged(); conv.mentionIndex = 0
                         if old.isEmpty != new.isEmpty { showTools = false }
                         let fold = !new.isEmpty && !showTools

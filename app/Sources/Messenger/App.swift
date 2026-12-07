@@ -302,9 +302,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
 
     /// Plays a sound at the volume chosen in Settings (on top of the Mac's own volume).
     @MainActor static func preview(_ name: String) {
-        guard let s = NSSound(named: NSSound.Name(name))?.copy() as? NSSound else { return }
+        guard let s = sound(name) else { return }
         s.volume = Float(UserDefaults.standard.double(forKey: PrefKey.notifVolume))
         s.play()
+    }
+
+    /// A sound the user picked from their own files is stored as "custom:<file name>" and kept in the
+    /// app's folder (see CustomSound); anything else is one of the Mac's alert sounds.
+    @MainActor private static func sound(_ name: String) -> NSSound? {
+        if name.hasPrefix(CustomSound.prefix) {
+            guard let url = CustomSound.url(for: name) else { return nil }
+            return NSSound(contentsOf: url, byReference: false)
+        }
+        return NSSound(named: NSSound.Name(name))?.copy() as? NSSound
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
@@ -318,5 +328,47 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner]
+    }
+}
+
+/// The user's own notification sound: copied into the app's folder, so it keeps working if the
+/// original file is moved or deleted.
+enum CustomSound {
+    static let prefix = "custom:"
+
+    private static var folder: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        return base.appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.messenger.native")
+            .appendingPathComponent("sounds", isDirectory: true)
+    }
+
+    static func url(for name: String) -> URL? {
+        guard name.hasPrefix(prefix), let folder else { return nil }
+        let url = folder.appendingPathComponent(String(name.dropFirst(prefix.count)))
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// The name shown in the picker: the file's name without its extension.
+    static func title(_ name: String) -> String {
+        (String(name.dropFirst(prefix.count)) as NSString).deletingPathExtension
+    }
+
+    /// Lets the user choose an audio file and copies it in; returns its stored name, or nil if they cancelled
+    /// or it isn't something the Mac can play.
+    @MainActor static func pick() -> String? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = String(localized: "Wybierz plik dźwiękowy na powiadomienia")
+        guard panel.runModal() == .OK, let src = panel.url, let folder,
+              NSSound(contentsOf: src, byReference: true) != nil else { return nil }
+        do {
+            // one custom sound at a time: the previous one goes
+            try? FileManager.default.removeItem(at: folder)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: src, to: folder.appendingPathComponent(src.lastPathComponent))
+        } catch { return nil }
+        return prefix + src.lastPathComponent
     }
 }

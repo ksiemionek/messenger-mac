@@ -28,6 +28,14 @@ enum Emoticons {
         "(y)": "👍", "(Y)": "👍",
     ]
 
+    /// While typing: if the draft now ends with a whole emoticon (after a space or at the start),
+    /// returns the draft with it swapped for the emoji, otherwise nil.
+    static func replaceTrailing(_ text: String) -> String? {
+        let start = text.lastIndex(where: { $0.isWhitespace }).map { text.index(after: $0) } ?? text.startIndex
+        guard let emoji = map[String(text[start...])] else { return nil }
+        return String(text[..<start]) + emoji
+    }
+
     static func replace(_ text: String) -> String {
         guard text.rangeOfCharacter(from: CharacterSet(charactersIn: ":;()<>^_-38BOoxX(")) != nil else { return text }
         var out = ""

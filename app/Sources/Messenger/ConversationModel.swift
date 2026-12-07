@@ -422,17 +422,35 @@ final class ConversationModel {
 
     @ObservationIgnored private var receiptsCache: (key: String, value: [ReadReceipt])?
 
-    /// Read positions moved forward to each person's own newest message: someone who wrote after
-    /// reading has obviously seen everything up to their message, so their avatar sits under it.
+    /// Read positions moved forward to each person's own newest message, or the newest one they reacted
+    /// to: someone who wrote or reacted has obviously seen everything up to there, so their avatar sits
+    /// under it even when Facebook's receipt lags behind.
     private var effectiveReceipts: [ReadReceipt] {
-        let key = "\(messages.count)|\(messages.last?.eventId ?? "")|\(receipts.hashValue)"
+        // reactions land on older messages without changing the last one, so they're part of the key
+        // (the newest few are enough: a reaction further back can't move anyone's position)
+        let reacted = messages.suffix(60).reduce(into: Hasher()) { $0.combine($1.reactions) }.finalize()
+        let key = "\(messages.count)|\(messages.last?.eventId ?? "")|\(receipts.hashValue)|\(reacted)"
         if let c = receiptsCache, c.key == key { return c.value }
-        var lastOwn: [String: Int64] = [:]
-        for m in messages where !m.deleted { lastOwn[m.sender] = max(lastOwn[m.sender] ?? 0, m.ts) }
-        let value = receipts.map { r -> ReadReceipt in
+        var lastSeen: [String: Int64] = [:]
+        var reactors: [String: ReactionUser] = [:]
+        for m in messages where !m.deleted {
+            lastSeen[m.sender] = max(lastSeen[m.sender] ?? 0, m.ts)
+            for r in m.reactions ?? [] {
+                for u in r.users ?? [] where !u.mine {
+                    lastSeen[u.id] = max(lastSeen[u.id] ?? 0, m.ts)
+                    reactors[u.id] = u
+                }
+            }
+        }
+        var value = receipts.map { r -> ReadReceipt in
             var r = r
-            if let own = lastOwn[r.userId], own > r.ts { r.ts = own }
+            if let seen = lastSeen[r.userId], seen > r.ts { r.ts = seen }
             return r
+        }
+        // someone with no receipt at all who reacted has still seen it
+        let known = Set(receipts.map(\.userId))
+        for (id, u) in reactors where !known.contains(id) && !id.hasPrefix("@me:") {
+            value.append(ReadReceipt(userId: id, ts: lastSeen[id] ?? 0, name: u.name, avatar: u.avatar))
         }
         receiptsCache = (key, value)
         return value

@@ -378,3 +378,5 @@
 "Wyświetlona przez: wszyscy" = "Seen by everyone";
 "Wyświetlona przez: %@" = "Seen by %@";
 "%@ i %@" = "%@ and %@";
+"Własny dźwięk…" = "Custom sound…";
+"Wybierz plik dźwiękowy na powiadomienia" = "Choose a sound file for notifications";

@@ -119,7 +119,10 @@ struct Message: Codable, Identifiable, Hashable {
     }
     var isOnlyEmoji: Bool {
         guard kind == "text", media == nil, replyTo == nil else { return false }
-        let t = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        // invisible joiners/selectors and spaces some clients add around an emoji don't count
+        let t = String(String.UnicodeScalarView(body.unicodeScalars.filter {
+            !["\u{200B}", "\u{200C}", "\u{2060}", "\u{FEFF}", "\u{FE0E}"].contains($0)
+        })).trimmingCharacters(in: .whitespacesAndNewlines)
         return !t.isEmpty && t.count <= 3 && t.unicodeScalars.allSatisfy { s in
             s == "\u{200D}" || s == "\u{FE0F}" || (s.properties.isEmoji && s.value > 0xFF)
         }

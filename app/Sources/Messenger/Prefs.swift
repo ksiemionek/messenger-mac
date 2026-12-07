@@ -308,6 +308,9 @@ private struct NotificationSettings: View {
     @AppStorage(PrefKey.notifBadge) private var badge = false
     @AppStorage(PrefKey.notifVolume) private var volume = 1.0
 
+    /// the menu item that opens a file chooser instead of being a sound itself
+    private static let pickTag = "__pick__"
+
     /// the Mac's own alert sounds
     private static let sounds: [String] = {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: "/System/Library/Sounds")) ?? []
@@ -319,10 +322,25 @@ private struct NotificationSettings: View {
             Toggle("Dźwięk nowych wiadomości", isOn: $sound)
             Picker("Dźwięk", selection: $soundName) {
                 ForEach(Self.sounds, id: \.self) { Text($0).tag($0) }
+                Divider()
+                if soundName.hasPrefix(CustomSound.prefix) {
+                    Text(CustomSound.title(soundName)).tag(soundName)
+                }
+                Text("Własny dźwięk…").tag(Self.pickTag)
             }
             .disabled(!sound)
             // heard as it's picked
-            .onChange(of: soundName) { _, n in Notifier.preview(n) }
+            .onChange(of: soundName) { old, n in
+                if n == Self.pickTag {
+                    // choosing a file; cancelling keeps the sound that was there
+                    let previous = old
+                    DispatchQueue.main.async {
+                        soundName = CustomSound.pick() ?? previous
+                    }
+                    return
+                }
+                Notifier.preview(n)
+            }
             LabeledContent("Głośność") {
                 HStack(spacing: 8) {
                     Image(systemName: "speaker.fill").foregroundStyle(.secondary)
