@@ -68,6 +68,7 @@ func (e *Engine) router() http.Handler {
 	h("GET /api/rooms/{room}/settings", e.handleRoomSettings)
 	h("POST /api/rooms/{room}/theme", e.handleSetTheme)
 	h("POST /api/rooms/{room}/emoji", e.handleSetEmoji)
+	h("POST /api/rooms/{room}/pin", e.handlePin)
 	h("POST /api/rooms/{room}/nickname", e.handleSetNickname)
 	h("POST /api/rooms/{room}/rename", e.handleRename)
 	h("GET /api/rooms/{room}/media", e.handleRoomMedia)
@@ -263,7 +264,14 @@ func (e *Engine) handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	roomID := roomParam(r)
-	msgs, err := e.lm.Messages(ctx, roomID, beforeTS, beforeSeq, limit)
+	var msgs []*Message
+	var err error
+	if afterTS, _ := strconv.ParseInt(q.Get("after_ts"), 10, 64); afterTS > 0 {
+		afterSeq, _ := strconv.ParseInt(q.Get("after_seq"), 10, 64)
+		msgs, err = e.lm.MessagesAfter(ctx, roomID, afterTS, afterSeq, limit)
+	} else {
+		msgs, err = e.lm.Messages(ctx, roomID, beforeTS, beforeSeq, limit)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

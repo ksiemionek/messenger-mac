@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -56,6 +57,12 @@ CREATE TABLE IF NOT EXISTS lm_theme_color (
 	idx   INTEGER NOT NULL,
 	color INTEGER NOT NULL,
 	PRIMARY KEY (fbid, type, idx)
+);
+CREATE TABLE IF NOT EXISTS lm_pinned (
+	thread_key TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	pinned_ts  INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (thread_key, message_id)
 );
 CREATE TABLE IF NOT EXISTS lm_nickname (
 	thread_key TEXT NOT NULL,
@@ -301,6 +308,67 @@ func (e *Engine) onTable(ctx context.Context, login *bridgev2.UserLogin, tbl *ta
 		}
 		changed[k] = struct{}{}
 	}
+	// pinned messages: a clear for the thread, then one row per message still pinned. What changed is
+	// shown in the chat ("Przypięto wiadomość."), except when the whole list is re-read from the page.
+	pinsBefore := map[string]map[string]bool{}
+	if ctx.Value(ctxPinResync) == nil {
+		note := func(key int64) {
+			k := strconv.FormatInt(key, 10)
+			if _, ok := pinsBefore[k]; !ok {
+				pinsBefore[k] = e.pinnedIDs(ctx, k)
+			}
+		}
+		for _, c := range tbl.LSClearPinnedMessages {
+			note(c.ThreadKey)
+		}
+		for _, p := range tbl.LSSetOrUnsetPinnedMessage {
+			note(p.ThreadKey)
+		}
+		for _, p := range tbl.LSSetPinnedMessage {
+			note(p.ThreadKey)
+		}
+	}
+	for _, c := range tbl.LSClearPinnedMessages {
+		k := strconv.FormatInt(c.ThreadKey, 10)
+		_, _ = db.Exec(ctx, "DELETE FROM lm_pinned WHERE thread_key=$1", k)
+		changed[k] = struct{}{}
+	}
+	for _, p := range tbl.LSSetOrUnsetPinnedMessage {
+		k := strconv.FormatInt(p.ThreadKey, 10)
+		e.log.Debug().Str("thread", k).Str("message_id", p.MessageId).Int64("pinned_ts", p.PinnedTimestampMs).
+			Int64("pinned", p.IsPinned).Any("rest", p.Unrecognized).Msg("Pinned message set/unset")
+		if p.IsPinned != 0 {
+			_, _ = db.Exec(ctx, `INSERT INTO lm_pinned (thread_key, message_id, pinned_ts) VALUES ($1, $2, $3)
+				ON CONFLICT (thread_key, message_id) DO UPDATE SET pinned_ts=excluded.pinned_ts`, k, p.MessageId, p.PinnedTimestampMs)
+		} else {
+			_, _ = db.Exec(ctx, "DELETE FROM lm_pinned WHERE thread_key=$1 AND message_id=$2", k, p.MessageId)
+		}
+		changed[k] = struct{}{}
+	}
+	for _, p := range tbl.LSSetPinnedMessage {
+		k := strconv.FormatInt(p.ThreadKey, 10)
+		e.log.Debug().Str("thread", k).Str("message_id", p.MessageId).Int64("pinned_ts", p.PinnedTimestampMs).Msg("Pinned message update")
+		if p.PinnedTimestampMs > 0 {
+			_, _ = db.Exec(ctx, `INSERT INTO lm_pinned (thread_key, message_id, pinned_ts) VALUES ($1, $2, $3)
+				ON CONFLICT (thread_key, message_id) DO UPDATE SET pinned_ts=excluded.pinned_ts`, k, p.MessageId, p.PinnedTimestampMs)
+		} else {
+			_, _ = db.Exec(ctx, "DELETE FROM lm_pinned WHERE thread_key=$1 AND message_id=$2", k, p.MessageId)
+		}
+		changed[k] = struct{}{}
+	}
+	for k, before := range pinsBefore {
+		after := e.pinnedIDs(ctx, k)
+		for id := range after {
+			if !before[id] {
+				e.pinNotice(ctx, k, id, true)
+			}
+		}
+		for id := range before {
+			if !after[id] {
+				e.pinNotice(ctx, k, id, false)
+			}
+		}
+	}
 	if len(tbl.LSDeleteThenInsertThread) > 0 {
 		e.store.KVSet(ctx, "thread_props_synced", "1")
 	}
@@ -364,6 +432,7 @@ type RoomSettings struct {
 	CustomEmoji string     `json:"custom_emoji"`
 	BubbleColor string     `json:"bubble_color,omitempty"`
 	Nicknames   []Nickname `json:"nicknames"`
+	Pinned      []*Message `json:"pinned"`
 	CanRename   bool       `json:"can_rename"`
 	Encrypted   bool       `json:"encrypted"`
 	ProfileURL  string     `json:"profile_url,omitempty"`
@@ -417,6 +486,7 @@ func (e *Engine) roomSettings(ctx context.Context, roomID id.RoomID) (*RoomSetti
 		}
 		rows.Close()
 	}
+	out.Pinned = e.pinnedMessages(ctx, key)
 	meta, _ := ref.portal.Metadata.(*metaid.PortalMetadata)
 	if meta != nil {
 		out.Encrypted = meta.ThreadType.IsWhatsApp()
@@ -913,6 +983,7 @@ func (e *Engine) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 	if e.store.KVGet(r.Context(), "theme_catalog_ts") == "" {
 		go e.ensureThemeCatalog(e.br.BackgroundCtx)
 	}
+	go e.syncRoomPins(e.br.BackgroundCtx, roomParam(r))
 	s, err := e.roomSettings(r.Context(), roomParam(r))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
@@ -1022,4 +1093,177 @@ func (e *Engine) handleRoomMedia(w http.ResponseWriter, r *http.Request) {
 	var oldest int64
 	_ = e.store.db.QueryRow(ctx, "SELECT COALESCE(MIN(ts), 0) FROM lm_event WHERE room_id=$1 AND type IN ('m.room.message','m.sticker')", roomParam(r)).Scan(&oldest)
 	writeJSON(w, http.StatusOK, map[string]any{"messages": out, "oldest_ts": oldest})
+}
+
+// pinnedMessages returns the thread's pinned messages, most recently pinned first. Messenger names them by
+// its own message ID; the bridge keeps that (with a prefix) next to the event it became.
+func (e *Engine) pinnedMessages(ctx context.Context, key string) []*Message {
+	out := []*Message{}
+	rows, err := e.store.db.Query(ctx, "SELECT message_id FROM lm_pinned WHERE thread_key=$1 ORDER BY pinned_ts DESC", key)
+	if err != nil {
+		return out
+	}
+	var ids []string
+	for rows.Next() {
+		var m string
+		if rows.Scan(&m) == nil {
+			ids = append(ids, m)
+		}
+	}
+	rows.Close()
+	for _, mid := range ids {
+		var mxid string
+		err := e.store.db.QueryRow(ctx, `SELECT mxid FROM message WHERE id=$1 OR id LIKE $2 ORDER BY part_id LIMIT 1`,
+			"fb:"+mid, "%:"+mid).Scan(&mxid)
+		if err != nil || mxid == "" {
+			continue
+		}
+		if m, err := e.lm.Message(ctx, id.EventID(mxid)); err == nil && m != nil && !m.Deleted {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+var pinLoaded sync.Map // room ID -> time its pins were last read
+
+// syncRoomPins reads a chat's pinned messages by opening the chat's page, as a browser does: the data
+// embedded in it includes the pins, which the live sync only reports when they change. At most once every
+// half hour per chat; nothing else from the page is applied.
+func (e *Engine) syncRoomPins(ctx context.Context, roomID id.RoomID) {
+	if t, ok := pinLoaded.Load(roomID); ok && time.Since(t.(time.Time)) < 30*time.Minute {
+		return
+	}
+	pinLoaded.Store(roomID, time.Now())
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil || ref.client == nil || ref.client.Client == nil {
+		pinLoaded.Delete(roomID)
+		return
+	}
+	key := strconv.FormatInt(ref.key, 10)
+	page := "https://www.facebook.com/messages/t/" + key
+	if meta, ok := ref.portal.Metadata.(*metaid.PortalMetadata); ok && meta.ThreadType.IsWhatsApp() {
+		page = "https://www.facebook.com/messages/e2ee/t/" + string(ref.portal.ID)
+	}
+	t, err := ref.client.Client.LoadPageLS(ctx, page)
+	if t == nil {
+		e.log.Warn().Err(err).Str("thread", key).Msg("Failed to read pinned messages")
+		pinLoaded.Delete(roomID)
+		return
+	}
+	e.log.Info().Err(err).Str("thread", key).Int("set_or_unset", len(t.LSSetOrUnsetPinnedMessage)).
+		Int("set", len(t.LSSetPinnedMessage)).Strs("tables", t.NonNilFields()).Msg("Read chat page for pinned messages")
+	got := &table.LSTable{LSSetOrUnsetPinnedMessage: t.LSSetOrUnsetPinnedMessage, LSSetPinnedMessage: t.LSSetPinnedMessage}
+	if len(got.LSSetOrUnsetPinnedMessage)+len(got.LSSetPinnedMessage) == 0 {
+		return
+	}
+	_, _ = e.store.db.Exec(ctx, "DELETE FROM lm_pinned WHERE thread_key=$1", key)
+	e.onTable(context.WithValue(ctx, ctxPinResync, true), ref.client.UserLogin, got)
+	e.lm.hub.Emit("room_settings", map[string]any{"room_id": roomID})
+}
+
+// setPinned pins or unpins a message, the way messenger.com does it: an LS task, a different one for
+// encrypted chats (which name the message by its offline threading ID).
+func (e *Engine) setPinned(ctx context.Context, roomID id.RoomID, eventID id.EventID, pin bool) error {
+	ref, err := e.threadFor(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	msg, err := e.br.DB.Message.GetPartByMXID(ctx, eventID)
+	if err != nil || msg == nil {
+		return errors.New("message is not linked to Messenger")
+	}
+	now := time.Now().UnixMilli()
+	key := strconv.FormatInt(ref.key, 10)
+	var task *rawTask
+	var storedID string
+	switch parsed := metaid.ParseMessageID(msg.ID).(type) {
+	case metaid.ParsedFBMessageID:
+		storedID = parsed.ID
+		payload := map[string]any{"thread_key": ref.key, "message_id": parsed.ID, "timestamp_ms": now}
+		if pin {
+			task = &rawTask{label: "430", queue: "pin_msg_v2_" + key, payload: payload}
+		} else {
+			task = &rawTask{label: "431", queue: "unpin_msg_v2_" + key, payload: payload}
+		}
+	case metaid.ParsedWAMessageID:
+		otid, err := strconv.ParseInt(parsed.ID, 10, 64)
+		if err != nil {
+			return errors.New("this message can't be pinned")
+		}
+		storedID = parsed.ID
+		payload := map[string]any{"armadillo_thread_key": ref.key, "offline_threading_id": otid, "timestamp_ms": now, "sync_group": ref.syncGroup}
+		ts := strconv.FormatInt(now, 10)
+		if pin {
+			task = &rawTask{label: "1010", queue: "e2ee_pin_msg_" + ts, payload: payload}
+		} else {
+			task = &rawTask{label: "1011", queue: "e2ee_unpin_msg_" + ts, payload: payload}
+		}
+	default:
+		return errors.New("this message can't be pinned")
+	}
+	if err = e.runTask(ctx, ref, task); err != nil {
+		return err
+	}
+	// Messenger confirms with setOrUnsetPinnedMessage later; show it straight away
+	if e.pinnedIDs(ctx, key)[storedID] != pin {
+		e.pinNotice(ctx, key, storedID, pin)
+	}
+	if pin {
+		_, _ = e.store.db.Exec(ctx, `INSERT INTO lm_pinned (thread_key, message_id, pinned_ts) VALUES ($1, $2, $3)
+			ON CONFLICT (thread_key, message_id) DO UPDATE SET pinned_ts=excluded.pinned_ts`, key, storedID, now)
+	} else {
+		_, _ = e.store.db.Exec(ctx, "DELETE FROM lm_pinned WHERE thread_key=$1 AND message_id=$2", key, storedID)
+	}
+	e.lm.hub.Emit("room_settings", map[string]any{"room_id": roomID})
+	return nil
+}
+
+func (e *Engine) handlePin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EventID id.EventID `json:"event_id"`
+		Pin     bool       `json:"pin"`
+	}
+	_ = readJSON(r, &req)
+	ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 30*time.Second)
+	defer cancel()
+	taskResult(w, e.setPinned(ctx, roomParam(r), req.EventID, req.Pin))
+}
+
+type pinResyncKey struct{}
+
+// ctxPinResync marks onTable calls that re-read a chat's whole pin list, which aren't news to show.
+var ctxPinResync = pinResyncKey{}
+
+func (e *Engine) pinnedIDs(ctx context.Context, key string) map[string]bool {
+	out := map[string]bool{}
+	rows, err := e.store.db.Query(ctx, "SELECT message_id FROM lm_pinned WHERE thread_key=$1", key)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// pinNotice puts "Przypięto wiadomość." / "Odpięto wiadomość." in the chat, like the phone app. It's a
+// local event type, so it doesn't count as unread or show as the chat's last message.
+func (e *Engine) pinNotice(ctx context.Context, key, messageID string, pin bool) {
+	body := "Odpięto wiadomość."
+	if pin {
+		body = "Przypięto wiadomość."
+	}
+	raw, _ := json.Marshal(map[string]any{"msgtype": "m.notice", "body": body, "pinned": pin, "message_id": messageID})
+	for _, room := range e.roomsForThreadKey(ctx, key) {
+		stored := &StoredEvent{EventID: randomEventID(), RoomID: room, Sender: botMXID, Type: pinEventType, Content: raw, TS: nowMS()}
+		if _, err := e.store.InsertEvent(ctx, stored); err != nil {
+			continue
+		}
+		e.lm.hub.Emit("event", map[string]any{"room_id": room, "event_id": stored.EventID, "type": stored.Type, "sender": stored.Sender, "rel_type": ""})
+	}
 }

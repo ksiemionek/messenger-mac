@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"maunium.net/go/mautrix/event"
@@ -291,6 +292,8 @@ type LinkPreview struct {
 	Image       string `json:"image,omitempty"`
 }
 
+const pinEventType = "local.pin"
+
 type Message struct {
 	EventID      id.EventID     `json:"event_id"`
 	Seq          int64          `json:"seq"`
@@ -357,6 +360,21 @@ func (lm *LocalMatrix) Messages(ctx context.Context, roomID id.RoomID, beforeTS,
 	if err != nil {
 		return nil, err
 	}
+	return lm.cookAll(ctx, roomID, evts)
+}
+
+// MessagesAfter returns up to limit messages after a point, oldest → newest.
+func (lm *LocalMatrix) MessagesAfter(ctx context.Context, roomID id.RoomID, afterTS, afterSeq int64, limit int) ([]*Message, error) {
+	evts, err := lm.store.TimelineEventsAfter(ctx, roomID, afterTS, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	slices.Reverse(evts)
+	return lm.cookAll(ctx, roomID, evts)
+}
+
+// cookAll turns events given newest first into messages oldest → newest.
+func (lm *LocalMatrix) cookAll(ctx context.Context, roomID id.RoomID, evts []*StoredEvent) ([]*Message, error) {
 	ids := make([]id.EventID, len(evts))
 	for i, e := range evts {
 		ids[i] = e.EventID
@@ -401,6 +419,14 @@ func (lm *LocalMatrix) cook(ctx context.Context, e *StoredEvent, related []*Stor
 		Status: e.Status, Error: e.StatusMsg,
 	}
 	m.SenderName, m.SenderAvatar = pc.get(ctx, e.Sender)
+	if e.Type == pinEventType {
+		var c struct {
+			Body string `json:"body"`
+		}
+		_ = json.Unmarshal(e.Content, &c)
+		m.Kind, m.Body = "pin", c.Body
+		return m
+	}
 	if e.Redacted {
 		m.Deleted = true
 		m.Kind = "deleted"

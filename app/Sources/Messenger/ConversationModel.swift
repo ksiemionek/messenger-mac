@@ -15,6 +15,14 @@ final class ConversationModel {
     var isLoaded = false
     var loadingOlder = false
     var reachedStart = false
+    /// The loaded messages are a stretch of older history (after jumping to an old message), not the
+    /// newest ones: newer ones load as the list is scrolled down, or all at once with the arrow button.
+    var hasNewer = false
+    /// bumps when a "Przypięto wiadomość. Zobacz wszystkie" line is clicked, to open the pinned list
+    var pinsRequest = 0
+    /// bumps when the loaded messages are swapped for the newest ones, so the list is built again at the bottom
+    var listReset = 0
+    var loadingNewer = false
     var draft = ""
     var replyTo: Message?
     var editing: Message?
@@ -64,13 +72,26 @@ final class ConversationModel {
         receipts = []
         isLoaded = false
         reachedStart = false
+        hasNewer = false
     }
 
     func reload() async {
+        if hasNewer {
+            // a stretch of old history is on screen: new messages come in when it's scrolled down
+            if let r = try? await Engine.shared.request("GET", path + "/messages", query: ["limit": "1"], as: MessagesResponse.self) { receipts = r.receipts }
+            return
+        }
         do {
-            let resp = try await Engine.shared.request("GET", path + "/messages", query: ["limit": String(max(pageSize, messages.count))], as: MessagesResponse.self)
+            let resp = try await Engine.shared.request("GET", path + "/messages", query: ["limit": String(pageSize)], as: MessagesResponse.self)
             let hadMessages = !messages.isEmpty
-            messages = resp.messages.uniqued
+            let latest = resp.messages.uniqued
+            // only the newest page is fetched again; older messages already loaded stay, so a long scroll
+            // back (or a jump to an old message) isn't thrown away by the next incoming message
+            if let first = latest.first, let i = messages.firstIndex(where: { $0.eventId == first.eventId }) {
+                messages = Array(messages[..<i]) + latest
+            } else {
+                messages = latest
+            }
             receipts = resp.receipts
             isLoaded = true
             if !hadMessages { bottomVersion += 1 }
@@ -156,19 +177,46 @@ final class ConversationModel {
         nickname(userID) ?? fallback
     }
 
-    /// Loads older messages from the local database until `eventID` is among them (for jumping to a search result).
+    /// Makes `eventID` one of the loaded messages, for jumping to it (a search result, a pinned message,
+    /// a reply). One not loaded yet is shown with a page of messages around it instead of everything since:
+    /// loading thousands of rows to reach an old message made the whole app crawl.
     func loadUntil(_ eventID: String, ts: Int64) async -> Bool {
         for _ in 0..<60 where !isLoaded { try? await Task.sleep(for: .milliseconds(50)) }
-        for _ in 0..<100 {
-            if messages.contains(where: { $0.eventId == eventID }) { return true }
-            guard let first = messages.first, first.ts >= ts else { return false }
-            let q = ["limit": "200", "before_ts": String(first.ts), "before_seq": String(first.seq)]
-            guard let older = (try? await Engine.shared.request("GET", path + "/messages", query: q, as: MessagesResponse.self))?.messages,
-                  !older.isEmpty else { return false }
-            let existing = Set(messages.map(\.eventId))
-            messages.insert(contentsOf: older.uniqued.filter { !existing.contains($0.eventId) }, at: 0)
+        if messages.contains(where: { $0.eventId == eventID }) { return true }
+        let before = (try? await Engine.shared.request("GET", path + "/messages",
+            query: ["limit": "40", "before_ts": String(ts + 1), "before_seq": "0"], as: MessagesResponse.self))?.messages.uniqued ?? []
+        guard before.contains(where: { $0.eventId == eventID }), let last = before.last else { return false }
+        let after = (try? await Engine.shared.request("GET", path + "/messages",
+            query: ["limit": String(pageSize), "after_ts": String(last.ts), "after_seq": String(last.seq)], as: MessagesResponse.self))?.messages.uniqued ?? []
+        let ids = Set(before.map(\.eventId))
+        messages = before + after.filter { !ids.contains($0.eventId) }
+        hasNewer = after.count >= pageSize
+        reachedStart = false
+        return true
+    }
+
+    /// Loads the messages after the loaded stretch of old history, as it's scrolled to its end.
+    func loadNewer() async {
+        guard hasNewer, !loadingNewer, let last = messages.last else { return }
+        loadingNewer = true
+        defer { loadingNewer = false }
+        guard let newer = (try? await Engine.shared.request("GET", path + "/messages",
+            query: ["limit": String(pageSize), "after_ts": String(last.ts), "after_seq": String(last.seq)], as: MessagesResponse.self))?.messages.uniqued
+        else { return }
+        let ids = Set(messages.map(\.eventId))
+        messages.append(contentsOf: newer.filter { !ids.contains($0.eventId) })
+        if newer.count < pageSize { hasNewer = false }
+    }
+
+    /// Back from old history to the newest messages (the arrow button, or sending something).
+    func returnToLatest() async {
+        hasNewer = false
+        if let resp = try? await Engine.shared.request("GET", path + "/messages", query: ["limit": String(pageSize)], as: MessagesResponse.self) {
+            messages = resp.messages.uniqued
+            receipts = resp.receipts
+            reachedStart = false
+            listReset += 1
         }
-        return messages.contains(where: { $0.eventId == eventID })
     }
 
     func search(_ text: String) async -> [Message] {
@@ -194,6 +242,20 @@ final class ConversationModel {
                 settings = before
                 settingsError = error.localizedDescription
             }
+        }
+    }
+
+    func isPinned(_ msg: Message) -> Bool {
+        settings?.pinned?.contains { $0.eventId == msg.eventId } ?? false
+    }
+
+    /// Pins or unpins a message for everyone in the chat, like the phone's "Pin".
+    func setPinned(_ msg: Message, _ pin: Bool) {
+        settingsAction("/pin", ["event_id": msg.eventId, "pin": pin]) { s in
+            var list = s.pinned ?? []
+            list.removeAll { $0.eventId == msg.eventId }
+            if pin { list.insert(msg, at: 0) }
+            s.pinned = list
         }
     }
 
@@ -232,6 +294,12 @@ final class ConversationModel {
     private func upsert(_ msg: Message) {
         if let i = messages.firstIndex(where: { $0.eventId == msg.eventId }) {
             messages[i] = msg
+            return
+        }
+        if hasNewer, let last = messages.last, (msg.ts, msg.seq) > (last.ts, last.seq) {
+            // newer than the stretch of old history on screen: it comes in with the rest when scrolled
+            // down, except my own message, which takes the chat back to the newest messages
+            if msg.fromMe { Task { await returnToLatest() } }
             return
         }
         // insert keeping (ts, seq) order; new messages almost always go last

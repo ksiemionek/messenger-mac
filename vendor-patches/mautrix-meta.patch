@@ -205,6 +205,74 @@ index 255f15d..a6a4523 100644
  	"icdc_register": "https://reg-e2ee.instagram.com/v2/fb_register_v2",
  
  	"media_upload": instaBaseUrl + "/ajax/mercury/upload.php?",
+diff --git a/pkg/messagix/syncManager.go b/pkg/messagix/syncManager.go
+index eb7f1d0..c48b34b 100644
+--- a/pkg/messagix/syncManager.go
++++ b/pkg/messagix/syncManager.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
+ 	"strconv"
+ 	"sync"
+ 	"time"
+@@ -472,3 +473,14 @@ func (sm *SyncManager) updateSyncGroupCursors(table *table.LSTable) error {
+ 		sm.SyncTransactions(table.GetLSExecuteFirstBlockForSyncTransactionV4()),
+ 	)
+ }
++
++// LoadPageLS opens a Messenger page (e.g. one chat) the way a browser would and returns the data embedded in
++// it, without applying anything: a fresh config set is used so the client's own tokens stay untouched.
++func (c *Client) LoadPageLS(ctx context.Context, page string) (*table.LSTable, error) {
++	if c == nil || c.http == nil {
++		return nil, fmt.Errorf("not connected")
++	}
++	mp := httpclient.NewModuleParser(c, c.http, httpclient.NewConfigs(c))
++	err := mp.Load(ctx, page)
++	return mp.LS, err
++}
+diff --git a/pkg/messagix/table/messages.go b/pkg/messagix/table/messages.go
+index 9f0cb2d..977bf7a 100644
+--- a/pkg/messagix/table/messages.go
++++ b/pkg/messagix/table/messages.go
+@@ -194,6 +194,16 @@ type LSRefreshLastActivityTimestamp struct {
+ 	ThreadKey int64 `index:"0" json:",omitempty"`
+ }
+ 
++// LSSetOrUnsetPinnedMessage is what Messenger sends for pins in encrypted chats (and lately all of them).
++type LSSetOrUnsetPinnedMessage struct {
++	MessageId         string `index:"0" json:",omitempty"`
++	PinnedTimestampMs int64  `index:"1" json:",omitempty"`
++	IsPinned          int64  `index:"2" json:",omitempty"`
++	ThreadKey         int64  `index:"3" json:",omitempty"`
++
++	Unrecognized map[int]any `json:",omitempty"`
++}
++
+ type LSSetPinnedMessage struct {
+ 	ThreadKey         int64  `index:"0" json:",omitempty"`
+ 	MessageId         string `index:"1" json:",omitempty"`
+diff --git a/pkg/messagix/table/table.go b/pkg/messagix/table/table.go
+index 8a23952..d5ca488 100644
+--- a/pkg/messagix/table/table.go
++++ b/pkg/messagix/table/table.go
+@@ -127,6 +127,7 @@ type LSTable struct {
+ 	LSHandleRepliesOnRemove                          []*LSHandleRepliesOnRemove                          `json:",omitempty"`
+ 	LSRefreshLastActivityTimestamp                   []*LSRefreshLastActivityTimestamp                   `json:",omitempty"`
+ 	LSSetPinnedMessage                               []*LSSetPinnedMessage                               `json:",omitempty"`
++	LSSetOrUnsetPinnedMessage                        []*LSSetOrUnsetPinnedMessage                        `json:",omitempty"`
+ 	LSStoryContactSyncFromBucket                     []*LSStoryContactSyncFromBucket                     `json:",omitempty"`
+ 	LSUpsertLiveLocationSharer                       []*LSUpsertLiveLocationSharer                       `json:",omitempty"`
+ 	LSDeleteLiveLocationSharer                       []*LSDeleteLiveLocationSharer                       `json:",omitempty"`
+@@ -304,6 +305,7 @@ var SPTable = map[string]string{
+ 	"handleRepliesOnRemove":                          "LSHandleRepliesOnRemove",
+ 	"refreshLastActivityTimestamp":                   "LSRefreshLastActivityTimestamp",
+ 	"setPinnedMessage":                               "LSSetPinnedMessage",
++	"setOrUnsetPinnedMessage":                        "LSSetOrUnsetPinnedMessage",
+ 	"storyContactSyncFromBucket":                     "LSStoryContactSyncFromBucket",
+ 	"upsertLiveLocationSharer":                       "LSUpsertLiveLocationSharer",
+ 	"deleteLiveLocationSharer":                       "LSDeleteLiveLocationSharer",
 diff --git a/pkg/msgconv/from-meta.go b/pkg/msgconv/from-meta.go
 index a8e3e83..4017bed 100644
 --- a/pkg/msgconv/from-meta.go

@@ -115,7 +115,7 @@ struct Message: Codable, Identifiable, Hashable {
     var date: Date { Date(timeIntervalSince1970: TimeInterval(ts) / 1000) }
     /// Messenger's own notes in the timeline ("X removed Y from the group", "X changed the photo").
     var isSystem: Bool {
-        kind == "notice" && !body.hasPrefix("Failed to transfer") && !body.hasPrefix("Unsupported message")
+        kind == "pin" || kind == "notice" && !body.hasPrefix("Failed to transfer") && !body.hasPrefix("Unsupported message")
     }
     var isOnlyEmoji: Bool {
         guard kind == "text", media == nil, replyTo == nil else { return false }
@@ -250,6 +250,7 @@ struct RoomSettings: Codable, Hashable {
     var customEmoji: String
     var bubbleColor: String?
     var nicknames: [Nickname]
+    var pinned: [Message]?
     var canRename: Bool
     var encrypted: Bool
     var profileUrl: String?

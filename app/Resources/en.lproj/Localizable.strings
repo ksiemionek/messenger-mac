@@ -380,3 +380,17 @@
 "%@ i %@" = "%@ and %@";
 "Własny dźwięk…" = "Custom sound…";
 "Wybierz plik dźwiękowy na powiadomienia" = "Choose a sound file for notifications";
+
+/* pinned messages */
+"Obraz" = "Photo";
+"Film" = "Video";
+"Lokalizacja" = "Location";
+"Wiadomość" = "Message";
+"Wiadomość głosowa" = "Voice message";
+"Pokaż wszystkie przypięte (%lld)" = "Show all pinned (%lld)";
+"Przypięte wiadomości" = "Pinned messages";
+"Przypnij" = "Pin";
+"Odepnij" = "Unpin";
+"Zobacz wszystkie" = "See all";
+"Przypięto wiadomość." = "Pinned a message.";
+"Odpięto wiadomość." = "Unpinned a message.";

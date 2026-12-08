@@ -326,10 +326,19 @@ func (s *Store) GetEvent(ctx context.Context, eventID id.EventID) (*StoredEvent,
 // TimelineEvents returns "primary" timeline events (messages/stickers, not relations), newest first.
 func (s *Store) TimelineEvents(ctx context.Context, roomID id.RoomID, beforeTS int64, beforeSeq int64, limit int) ([]*StoredEvent, error) {
 	q := "SELECT " + eventCols + ` FROM lm_event
-		WHERE room_id=$1 AND rel_type='' AND type IN ('m.room.message', 'm.sticker')
+		WHERE room_id=$1 AND rel_type='' AND type IN ('m.room.message', 'm.sticker', 'local.pin')
 		  AND (ts < $2 OR (ts = $2 AND seq < $3))
 		ORDER BY ts DESC, seq DESC LIMIT $4`
 	return s.queryEvents(ctx, q, roomID, beforeTS, beforeSeq, limit)
+}
+
+// TimelineEventsAfter is TimelineEvents the other way: the messages after a point, oldest first.
+func (s *Store) TimelineEventsAfter(ctx context.Context, roomID id.RoomID, afterTS int64, afterSeq int64, limit int) ([]*StoredEvent, error) {
+	q := "SELECT " + eventCols + ` FROM lm_event
+		WHERE room_id=$1 AND rel_type='' AND type IN ('m.room.message', 'm.sticker', 'local.pin')
+		  AND (ts > $2 OR (ts = $2 AND seq > $3))
+		ORDER BY ts ASC, seq ASC LIMIT $4`
+	return s.queryEvents(ctx, q, roomID, afterTS, afterSeq, limit)
 }
 
 func (s *Store) RelatedEvents(ctx context.Context, targets []id.EventID) ([]*StoredEvent, error) {

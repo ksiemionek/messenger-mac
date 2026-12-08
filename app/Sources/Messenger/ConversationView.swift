@@ -25,6 +25,7 @@ struct ConversationView: View {
     @State private var drawnRows = RowTally()
     /// bumped to throw the message list away and build it again
     @State private var listGeneration = 0
+    @State private var listRepairs = 0
     @State private var showInfo = false
     /// whether the chat is narrowed to make room for the info panel
     @State private var infoInset = false
@@ -38,6 +39,7 @@ struct ConversationView: View {
     @State private var roomForInfo = true
     @State private var highlighted: String?
     @State private var jumpTarget: String?
+    @State private var showPins = false
     /// message whose send time is shown after clicking it
     @State private var timeShown: String?
     // search in this conversation
@@ -90,6 +92,18 @@ struct ConversationView: View {
                 if searching { searchBar; Divider() }
             }
             .background { headerGlass }
+            .overlay(alignment: .top) {
+                // hangs under the header like the phone's pinned bar; not part of the header's height, so the
+                // messages don't move when a pin comes or goes
+                if !searching, let pins = conv.settings?.pinned, !pins.isEmpty {
+                    PinnedBar(pins: pins, onPick: { m in
+                        Task { await show(m.eventId, ts: m.ts) }
+                    }, onShowAll: {
+                        withAnimation(.easeOut(duration: 0.2)) { showPins = true }
+                    })
+                    .offset(y: headerHeight)
+                }
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
         }
         // narrowed (in one step) for the docked info panel when both fit
@@ -127,6 +141,16 @@ struct ConversationView: View {
                 .offset(x: ((1 - infoProgress) * (infoWidth + 1)).rounded())
             }
         }
+        // all pinned messages, over this chat only (not the chat list), on a light blur like the photo viewer
+        .overlay {
+            if showPins {
+                PinnedList(pins: conv.settings?.pinned ?? [], onClose: closePins) { m in
+                    closePins()
+                    Task { await show(m.eventId, ts: m.ts) }
+                }
+                .transition(.opacity)
+            }
+        }
         .clipped()
         // reach the top edge of the window instead of leaving an empty title bar strip
         .ignoresSafeArea(.container, edges: .top)
@@ -146,14 +170,11 @@ struct ConversationView: View {
                     .padding(8)
             }
         }
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+        .onDrop(of: [.fileURL, .image, .movie], isTargeted: $dropTargeted) { providers in
             Task {
                 var urls: [URL] = []
                 for p in providers {
-                    if let item = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier),
-                       let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                        urls.append(url)
-                    }
+                    if let url = await Self.droppedFile(p) { urls.append(url) }
                 }
                 if !urls.isEmpty { await MainActor.run { conv.addPending(urls) } }
             }
@@ -173,6 +194,32 @@ struct ConversationView: View {
         }
         .onChange(of: activeState) { _, s in
             if s == .key, room.isUnread { app.markRead(room.roomId) }
+        }
+    }
+
+    /// A file dropped from Finder comes as its URL. One dragged out of Photos (or a browser) is only promised:
+    /// the app writes it to a temporary file that disappears afterwards, so it's copied somewhere of our own.
+    private static func droppedFile(_ p: NSItemProvider) async -> URL? {
+        if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
+           let item = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier),
+           let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil),
+           FileManager.default.isReadableFile(atPath: url.path) {
+            return url
+        }
+        guard let type = p.registeredTypeIdentifiers.compactMap(UTType.init)
+            .first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) }) else { return nil }
+        return await withCheckedContinuation { cont in
+            _ = p.loadFileRepresentation(forTypeIdentifier: type.identifier) { src, _ in
+                guard let src else { cont.resume(returning: nil); return }
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("messenger-photos", isDirectory: true)
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                var name = src.lastPathComponent
+                if name.isEmpty { name = "Zdjęcie.\(type.preferredFilenameExtension ?? "jpg")" }
+                let dst = dir.appendingPathComponent(name)
+                cont.resume(returning: (try? FileManager.default.copyItem(at: src, to: dst)) != nil ? dst : nil)
+            }
         }
     }
 
@@ -287,6 +334,11 @@ struct ConversationView: View {
                         .padding(.leading, MessageRow.avatarLeading).padding(.top, 6)
                         .id("typing")
                     }
+                    if conv.hasNewer {
+                        HStack { ProgressView().controlSize(.small) }
+                            .frame(height: 40)
+                            .onAppear { Task { await conv.loadNewer() } }
+                    }
                     Color.clear.frame(height: 8).id("bottom")
                 }
                 // no scroll bar: the list scrolls by wheel and trackpad, and messages reach nearer the edge
@@ -308,8 +360,9 @@ struct ConversationView: View {
                 var tx = Transaction(); tx.disablesAnimations = true
                 withTransaction(tx) { proxy.scrollTo("bottom", anchor: .bottom) }
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                guard !conv.messages.isEmpty, drawnRows.ids.isEmpty, listGeneration < 3 else { return }
+                guard !conv.messages.isEmpty, drawnRows.ids.isEmpty, listRepairs < 3 else { return }
                 drawnRows.ids.removeAll()
+                listRepairs += 1
                 listGeneration += 1
             }
             // The blank chat still came back with rows counted as drawn, so on opening the list is also
@@ -336,7 +389,8 @@ struct ConversationView: View {
             // row is on screen: a lazy list reports rows coming and going late and out of order while new
             // messages are inserted, which brought the scroll-to-bottom button up after sending two in a row.
             .onScrollGeometryChange(for: BottomState.self) { g in
-                BottomState(bottom: g.contentOffset.y + g.containerSize.height >= g.contentSize.height - g.contentInsets.bottom - 60,
+                // the end of a stretch of old history isn't the bottom: the newest messages are further on
+                BottomState(bottom: !conv.hasNewer && g.contentOffset.y + g.containerSize.height >= g.contentSize.height - g.contentInsets.bottom - 60,
                             height: g.contentSize.height)
             } action: { old, new in
                 // Only scrolling takes the list off the bottom, not the content growing under it (a click
@@ -380,6 +434,17 @@ struct ConversationView: View {
                     do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
                 }
             }
+            .onChange(of: conv.listReset) {
+                // back from old history: a list built afresh starts at the bottom, where scrolling the old
+                // one there left it blank
+                drawnRows.ids.removeAll()
+                userScrolled = false
+                atBottom = true
+                listGeneration += 1
+            }
+            .onChange(of: conv.pinsRequest) {
+                withAnimation(.easeOut(duration: 0.2)) { showPins = true }
+            }
             .onChange(of: jumpTarget) {
                 if let t = jumpTarget { jump(to: t, proxy: proxy); jumpTarget = nil }
             }
@@ -394,7 +459,11 @@ struct ConversationView: View {
             .overlay(alignment: .bottomTrailing) {
                 if showJump {
                     Button {
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if conv.hasNewer {
+                            Task { await conv.returnToLatest() }
+                        } else {
+                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
                     } label: {
                         // a solid round button like the phone app's, not Liquid Glass
                         Image(systemName: "arrow.down")
@@ -429,6 +498,10 @@ struct ConversationView: View {
             try? await Task.sleep(for: .seconds(1.1))
             if highlighted == eventID { highlighted = nil }
         }
+    }
+
+    private func closePins() {
+        withAnimation(.easeOut(duration: 0.18)) { showPins = false }
     }
 
     // MARK: search in conversation
@@ -485,7 +558,8 @@ struct ConversationView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 16).padding(.vertical, 6)
-        .background(theme.titleBar ?? .clear)
+        // no background of its own: the header's (theme colour or glass) is already behind it, and a colour
+        // here ran up under the title bar and covered the header
         .task(id: searchText) {
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard q.count >= 2 else { searchResults = []; searchBusy = false; return }
@@ -578,6 +652,7 @@ struct ConversationView: View {
     /// Loads history back to the message if needed, then scrolls to it and highlights it.
     private func show(_ eventID: String, ts: Int64) async {
         guard await conv.loadUntil(eventID, ts: ts) else { return }
+        atBottom = false
         try? await Task.sleep(for: .milliseconds(60))
         jumpTarget = eventID
     }
@@ -1054,4 +1129,194 @@ struct BottomState: Equatable { var bottom: Bool; var height: CGFloat }
 @MainActor @Observable final class EdgeColorStore {
     static let shared = EdgeColorStore()
     var colors: [String: Color] = [:]
+}
+
+/// The chat's newest pinned message under the header, on grey glass like the phone app. A click jumps to
+/// it; the chevron opens the list of all of them.
+struct PinnedBar: View {
+    let pins: [Message]
+    let onPick: (Message) -> Void
+    let onShowAll: () -> Void
+
+    var body: some View {
+        if let m = pins.first {
+            HStack(spacing: 12) {
+                Button { onPick(m) } label: {
+                    HStack(spacing: 12) {
+                        thumb(m)
+                        Text(label(m)).font(.system(size: 14)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(m.senderName)
+                Button(action: onShowAll) {
+                    Image(systemName: "chevron.down").font(.system(size: 14, weight: .semibold))
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help(pins.count > 1 ? "Pokaż wszystkie przypięte (\(pins.count))" : "Przypięte wiadomości")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .foregroundStyle(.white)
+            .background {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Color(white: 0.35).opacity(0.35)
+                }
+            }
+            .environment(\.colorScheme, .dark)
+        }
+    }
+
+    @ViewBuilder private func thumb(_ m: Message) -> some View {
+        if let media = m.media, m.kind == "image" || m.kind == "video" || m.kind == "sticker" {
+            RemoteImage(path: media.thumb ?? media.url, maxPoint: 72)
+                .frame(width: 36, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+        } else {
+            Image(systemName: "pin.fill").font(.system(size: 14))
+                .frame(width: 36, height: 36)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.12)))
+        }
+    }
+
+    private func label(_ m: Message) -> String { pinLabel(m) }
+}
+
+func pinLabel(_ m: Message) -> String {
+    let body = m.body.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !body.isEmpty { return body }
+    switch m.kind {
+    case "image": return String(localized: "Obraz")
+    case "video": return String(localized: "Film")
+    case "audio": return String(localized: "Wiadomość głosowa")
+    case "file": return m.media?.name ?? String(localized: "Plik")
+    case "sticker": return String(localized: "Naklejka")
+    case "location": return String(localized: "Lokalizacja")
+    default: return String(localized: "Wiadomość")
+    }
+}
+
+/// All pinned messages, like the phone's "Pinned messages" sheet: each with its sender, the message itself
+/// (photo or bubble), the day it was sent and a chevron. Shown over the chat on a light blur; clicking beside
+/// the list or pressing Esc closes it, clicking a message jumps to it.
+struct PinnedList: View {
+    @Environment(\.colorScheme) private var scheme
+    let pins: [Message]
+    let onClose: () -> Void
+    let onPick: (Message) -> Void
+
+    private static let day: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("dd MMM")
+        return f
+    }()
+    private static let dayYear: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("dd MMM yyyy")
+        return f
+    }()
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.5)
+                .glassBackground(in: Rectangle())
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onClose)
+            VStack(spacing: 0) {
+                ZStack {
+                    Text("Przypięte wiadomości").font(.system(size: 17, weight: .semibold))
+                    HStack {
+                        Spacer()
+                        Button(action: onClose) {
+                            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Color.primary.opacity(0.1)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Zamknij")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 12)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(pins) { m in
+                            row(m)
+                            if m.id != pins.last?.id { Divider().padding(.leading, 60) }
+                        }
+                    }
+                    .padding(.bottom, 12)
+                }
+                .scrollIndicators(.automatic)
+            }
+            .frame(maxWidth: 560)
+            // glass over a darker backdrop, lifted a little so it stands apart from the blurred chat behind it
+            .background {
+                let lift = 0.12
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18).fill(.regularMaterial)
+                    RoundedRectangle(cornerRadius: 18).fill(Color.white.opacity(scheme == .dark ? lift : lift * 2))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .shadow(color: .black.opacity(0.25), radius: 20, y: 6)
+            .padding(.horizontal, 24).padding(.top, 70).padding(.bottom, 40)
+        }
+        .background {
+            Button("", action: onClose).keyboardShortcut(.cancelAction).hidden()
+        }
+    }
+
+    private func row(_ m: Message) -> some View {
+        Button { onPick(m) } label: { rowContent(m) }.buttonStyle(.plain)
+    }
+
+    private func rowContent(_ m: Message) -> some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            Avatar(path: m.senderAvatar, name: m.senderName, size: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(m.senderName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Text(dayText(m.date)).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    content(m)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func content(_ m: Message) -> some View {
+        if let media = m.media, m.kind == "image" || m.kind == "video" || m.kind == "sticker" {
+            let w = CGFloat(media.width ?? 1), h = CGFloat(media.height ?? 1)
+            let scale = min(260 / max(w, 1), 220 / max(h, 1))
+            RemoteImage(path: media.thumb ?? media.url, maxPoint: 260)
+                .frame(width: max(60, w * scale), height: max(60, h * scale))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay {
+                    if m.kind == "video" {
+                        Image(systemName: "play.fill").font(.title2).foregroundStyle(.white).shadow(radius: 3)
+                    }
+                }
+        } else {
+            Text(pinLabel(m))
+                .font(.system(size: 14))
+                .lineLimit(6)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 16).fill(Color.secondary.opacity(0.18)))
+                .frame(maxWidth: 380, alignment: .leading)
+        }
+    }
+
+    private func dayText(_ d: Date) -> String {
+        Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? Self.day.string(from: d) : Self.dayYear.string(from: d)
+    }
 }

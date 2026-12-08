@@ -204,12 +204,24 @@ struct MessageRow: View, Equatable {
                     .font(.caption).foregroundStyle(metaColor)
                     .padding(.top, 6)
             }
-            Text(msg.body)
-                .font(.system(size: 12 * textScale))
-                .foregroundStyle(metaColor)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
-                .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
+            if msg.kind == "pin" {
+                // like the phone: "Przypięto wiadomość. Zobacz wszystkie", the link opening the pinned list
+                Button { conv.pinsRequest += 1 } label: {
+                    (Text(LocalizedStringKey(msg.body)) + Text(" ") + Text("Zobacz wszystkie").fontWeight(.semibold).foregroundColor(theme.accent))
+                        .font(.system(size: 12 * textScale))
+                        .foregroundStyle(metaColor)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 40)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(msg.body)
+                    .font(.system(size: 12 * textScale))
+                    .foregroundStyle(metaColor)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
+                    .simultaneousGesture(TapGesture().onEnded { onToggleTime() })
+            }
             footer
         }
         .frame(maxWidth: .infinity)
@@ -648,6 +660,13 @@ struct MessageRow: View, Equatable {
             Button("Odpowiedz") { conv.editing = nil; conv.replyTo = msg }
             if msg.status != "sending" && msg.status != "failed" && msg.kind != "location" {
                 Button("Przekaż…") { conv.app.forwarding = msg }
+            }
+            if msg.status != "sending" && msg.status != "failed" && msg.kind != "notice" {
+                if conv.isPinned(msg) {
+                    Button("Odepnij") { conv.setPinned(msg, false) }
+                } else {
+                    Button("Przypnij") { conv.setPinned(msg, true) }
+                }
             }
             if !msg.body.isEmpty {
                 Button("Kopiuj") {

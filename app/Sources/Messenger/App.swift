@@ -1,6 +1,8 @@
 import SwiftUI
 import AppKit
 import UserNotifications
+import AudioToolbox
+import AVFoundation
 
 @main
 struct MessengerApp: App {
@@ -245,8 +247,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     func post(roomID: String, roomName: String, isDM: Bool, sender: String, preview: String) {
         let d = UserDefaults.standard
         // The sound is played here rather than by the notification: a new message can make a sound without
-        // any banner, and on some Macs notification sounds from this app stayed silent. A short NSSound is a
-        // sound effect, not media, so it never becomes what AirPods' play/pause controls.
+        // any banner, and on some Macs notification sounds from this app stayed silent. It's played as a system
+        // sound effect, not media, so AirPods don't switch over to the Mac for it (see preview).
         if d.bool(forKey: PrefKey.notifSound) { Notifier.play(d.string(forKey: PrefKey.notifSoundName) ?? "Bottle") }
         guard d.bool(forKey: PrefKey.notifEnabled) else { return }
         let content = UNMutableNotificationContent()
@@ -301,20 +303,70 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     }
 
     /// Plays a sound at the volume chosen in Settings (on top of the Mac's own volume).
+    /// It goes out as a system sound effect, like Mail's: an NSSound or any player counts as audio
+    /// playback, and AirPods connected to the phone would switch over to the Mac for it.
     @MainActor static func preview(_ name: String) {
-        guard let s = sound(name) else { return }
-        s.volume = Float(UserDefaults.standard.double(forKey: PrefKey.notifVolume))
-        s.play()
+        let volume = max(0, min(1, UserDefaults.standard.double(forKey: PrefKey.notifVolume)))
+        guard volume > 0 else { return }
+        guard let src = soundURL(name) else { return }
+        // a custom sound picked again under the same file name is a new sound
+        let stamp = (try? src.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let key = "\(name)|\(Int(volume * 100))|\(Int(stamp))"
+        if soundIDs[key] == nil {
+            guard let file = scaledCopy(of: src, volume: volume, key: key) else { return }
+            var id: SystemSoundID = 0
+            guard AudioServicesCreateSystemSoundID(file as CFURL, &id) == noErr else { return }
+            // not a UI sound: plays even when "Play user interface sound effects" is off
+            var ui: UInt32 = 0
+            AudioServicesSetProperty(kAudioServicesPropertyIsUISound, UInt32(MemoryLayout<SystemSoundID>.size), &id,
+                                     UInt32(MemoryLayout<UInt32>.size), &ui)
+            soundIDs[key] = id
+        }
+        if let id = soundIDs[key] { AudioServicesPlaySystemSound(id) }
     }
+
+    @MainActor private static var soundIDs: [String: SystemSoundID] = [:]
 
     /// A sound the user picked from their own files is stored as "custom:<file name>" and kept in the
     /// app's folder (see CustomSound); anything else is one of the Mac's alert sounds.
-    @MainActor private static func sound(_ name: String) -> NSSound? {
-        if name.hasPrefix(CustomSound.prefix) {
-            guard let url = CustomSound.url(for: name) else { return nil }
-            return NSSound(contentsOf: url, byReference: false)
+    private static func soundURL(_ name: String) -> URL? {
+        if name.hasPrefix(CustomSound.prefix) { return CustomSound.url(for: name) }
+        let dirs = [FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Sounds"),
+                    URL(fileURLWithPath: "/Library/Sounds"), URL(fileURLWithPath: "/System/Library/Sounds")]
+        for dir in dirs {
+            for ext in ["aiff", "aif", "caf", "wav", "m4a", "mp3"] {
+                let u = dir.appendingPathComponent(name).appendingPathExtension(ext)
+                if FileManager.default.fileExists(atPath: u.path) { return u }
+            }
         }
-        return NSSound(named: NSSound.Name(name))?.copy() as? NSSound
+        return nil
+    }
+
+    /// System sounds have no volume of their own, so the chosen volume is baked into a copy of the file.
+    private static func scaledCopy(of src: URL, volume: Double, key: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("notif-sounds", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+        let out = dir.appendingPathComponent(safe).appendingPathExtension("caf")
+        if FileManager.default.fileExists(atPath: out.path) { return out }
+        do {
+            let file = try AVAudioFile(forReading: src)
+            let format = file.processingFormat
+            guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else { return nil }
+            try file.read(into: buf)
+            if let ch = buf.floatChannelData {
+                for c in 0..<Int(format.channelCount) {
+                    for i in 0..<Int(buf.frameLength) { ch[c][i] *= Float(volume) }
+                }
+            }
+            let w = try AVAudioFile(forWriting: out, settings: format.settings,
+                                    commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+            try w.write(from: buf)
+            return out
+        } catch {
+            try? FileManager.default.removeItem(at: out)
+            return nil
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
