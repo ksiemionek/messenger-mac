@@ -1,5 +1,7 @@
 import Foundation
 import AppKit
+import AVFoundation
+import UniformTypeIdentifiers
 
 /// Runs the bundled Go engine as a child process and talks to it over localhost HTTP + WebSocket.
 @MainActor
@@ -138,7 +140,38 @@ final class Engine {
     func upload(roomID: String, fileURL: URL, replyTo: String?, extra: [String: String] = [:]) async throws {
         var fields = extra
         if let replyTo { fields["reply_to"] = replyTo }
+        if let t = UTType(filenameExtension: fileURL.pathExtension), t.conforms(to: .movie) {
+            fields.merge(await Engine.videoInfo(fileURL)) { a, _ in a }
+        }
         try await uploadFile("/api/rooms/\(roomID)/upload", fileURL: fileURL, fields: fields)
+    }
+
+    /// Messenger's phone apps show a video as unavailable unless it comes with a thumbnail and its size,
+    /// so the first frame (as JPEG), the dimensions and the length go along with the upload.
+    static func videoInfo(_ url: URL) async -> [String: String] {
+        let asset = AVURLAsset(url: url)
+        var out: [String: String] = [:]
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+            let r = CGRect(origin: .zero, size: size).applying(transform)
+            out["width"] = String(Int(abs(r.width).rounded()))
+            out["height"] = String(Int(abs(r.height).rounded()))
+        }
+        if let d = try? await asset.load(.duration), d.isNumeric {
+            out["duration_ms"] = String(Int(d.seconds * 1000))
+        }
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 960, height: 960)
+        if let (cg, _) = try? await gen.image(at: .zero) {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            if let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8]) {
+                out["thumbnail"] = jpg.base64EncodedString()
+                out["thumbnail_width"] = String(cg.width)
+                out["thumbnail_height"] = String(cg.height)
+            }
+        }
+        return out
     }
 
     /// Sends a file (and form fields) as multipart/form-data.

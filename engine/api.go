@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"image"
@@ -470,6 +471,18 @@ func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(mimeType, "video/"):
 		msg.MsgType = event.MsgVideo
+		// the phone apps show a video without a thumbnail and size as unavailable
+		msg.Info.Width, _ = strconv.Atoi(r.FormValue("width"))
+		msg.Info.Height, _ = strconv.Atoi(r.FormValue("height"))
+		msg.Info.Duration, _ = strconv.Atoi(r.FormValue("duration_ms"))
+		if thumb, err := base64.StdEncoding.DecodeString(r.FormValue("thumbnail")); err == nil && len(thumb) > 0 {
+			if turi, err := e.lm.saveMedia(r.Context(), thumb, "thumbnail.jpg", "image/jpeg"); err == nil {
+				msg.Info.ThumbnailURL = turi
+				tw, _ := strconv.Atoi(r.FormValue("thumbnail_width"))
+				th, _ := strconv.Atoi(r.FormValue("thumbnail_height"))
+				msg.Info.ThumbnailInfo = &event.FileInfo{MimeType: "image/jpeg", Size: len(thumb), Width: tw, Height: th}
+			}
+		}
 	case strings.HasPrefix(mimeType, "audio/"):
 		msg.MsgType = event.MsgAudio
 	default:

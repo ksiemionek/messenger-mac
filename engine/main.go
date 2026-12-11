@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -48,6 +49,10 @@ func main() {
 	debug := flag.Bool("debug", false, "verbose logging")
 	listen := flag.String("listen", "127.0.0.1:0", "listen address")
 	flag.Parse()
+	if runtime.GOOS == "darwin" {
+		// apps started from Finder get a bare PATH; Homebrew's ffmpeg, if there, converts voice clips
+		os.Setenv("PATH", os.Getenv("PATH")+":/opt/homebrew/bin:/usr/local/bin")
+	}
 	if *dataDir == "" {
 		home, _ := os.UserHomeDir()
 		*dataDir = filepath.Join(home, "Library", "Application Support", "local.messenger.native")
