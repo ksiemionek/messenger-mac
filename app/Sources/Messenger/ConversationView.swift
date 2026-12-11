@@ -35,8 +35,8 @@ struct ConversationView: View {
     private let infoWidth: CGFloat = 300
     /// narrowest the messages get; below it bubbles turn into thin columns
     static let minChatWidth: CGFloat = 360
-    /// whether the chat can give up room for the info panel and stay at least minChatWidth
-    @State private var roomForInfo = true
+    /// false: the info panel always floats over the chat rather than narrowing it
+    @State private var roomForInfo = false
     @State private var highlighted: String?
     @State private var jumpTarget: String?
     @State private var showPins = false
@@ -156,11 +156,6 @@ struct ConversationView: View {
         .ignoresSafeArea(.container, edges: .top)
         // the split view won't let the chat list (or a narrow window) squeeze the chat below this
         .frame(minWidth: Self.minChatWidth)
-        // without room for both, the info panel floats over the chat instead of narrowing it
-        .onGeometryChange(for: Bool.self) { $0.size.width >= Self.minChatWidth + infoWidth + 1 } action: { fits in
-            roomForInfo = fits
-            infoInset = fits
-        }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 12)
