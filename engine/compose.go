@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go.mau.fi/mautrix-meta/pkg/connector"
 	"html"
 	"net/http"
 	"sort"
@@ -206,6 +207,8 @@ func (e *Engine) networkUserID(s string) networkid.UserID {
 func (e *Engine) handleStartDM(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UserID string `json:"user_id"`
+		// set when opening a chat found by search: fetch it without creating (and bumping) it
+		Existing bool `json:"existing"`
 	}
 	if err := readJSON(r, &req); err != nil || req.UserID == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("bad request"))
@@ -218,6 +221,20 @@ func (e *Engine) handleStartDM(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(e.br.BackgroundCtx, 45*time.Second)
 	defer cancel()
+	if req.Existing {
+		ctx = context.WithValue(ctx, connector.ContextKeyOpenExisting, true)
+		// a chat opened earlier while its history didn't come stays empty here; drop this Mac's copy
+		// first (nothing changes on Messenger), so opening it sets it up afresh with its history
+		key := networkid.PortalKey{ID: networkid.PortalID(e.networkUserID(req.UserID)), Receiver: ul.ID}
+		if portal, err := e.br.GetExistingPortalByKey(ctx, key); err == nil && portal != nil && portal.MXID != "" &&
+			e.store.MessageCount(ctx, portal.MXID) == 0 {
+			roomID := portal.MXID
+			if err := portal.Delete(ctx); err != nil {
+				e.log.Warn().Err(err).Msg("Failed to drop the empty chat's portal")
+			}
+			_ = e.br.Bot.DeleteRoom(ctx, roomID, false)
+		}
+	}
 	resp, err := provisionutil.ResolveIdentifier(ctx, ul, string(e.networkUserID(req.UserID)), true)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)

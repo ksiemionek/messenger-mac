@@ -22,6 +22,42 @@ index a84d135..8c99552 100644
  	for _, cutover := range tbl.LSCreateOpenToE2EEThreadLink {
  		if err := m.storeThreadCutover(ctx, cutover); err != nil {
  			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to persist thread cutover mapping")
+diff --git a/pkg/connector/startchat.go b/pkg/connector/startchat.go
+index 76173bd..751a585 100644
+--- a/pkg/connector/startchat.go
++++ b/pkg/connector/startchat.go
+@@ -30,6 +30,11 @@ func (m *MetaConnector) ValidateUserID(id networkid.UserID) bool {
+ 	return parsed > 0
+ }
+ 
++type openExistingKey struct{}
++
++// ContextKeyOpenExisting makes ResolveIdentifier open the thread without bumping it to the top.
++var ContextKeyOpenExisting = openExistingKey{}
++
+ func (m *MetaClient) ResolveIdentifier(ctx context.Context, identifier string, createChat bool) (*bridgev2.ResolveIdentifierResponse, error) {
+ 	if m.LoginMeta.Cookies == nil {
+ 		return nil, bridgev2.ErrNotLoggedIn
+@@ -157,12 +162,18 @@ func (m *MetaClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCrea
+ 
+ func (m *MetaClient) CreateWhatsAppDM(ctx context.Context, threadID int64) error {
+ 	log := zerolog.Ctx(ctx)
++	// the bump time puts the thread at the top of the chat list on every device, as if a message
++	// was sent; opening a chat that already exists (its history is fetched here too) leaves it be
++	bumpTS := time.Now().UnixMilli()
++	if ctx.Value(ContextKeyOpenExisting) != nil {
++		bumpTS = 0
++	}
+ 	resp, err := m.Client.ExecuteTasks(ctx, &socket.CreateWhatsAppThreadTask{
+ 		WAJID:            threadID,
+ 		OfflineThreadKey: methods.GenerateEpochID(),
+ 		ThreadType:       table.ENCRYPTED_OVER_WA_ONE_TO_ONE,
+ 		FolderType:       table.INBOX,
+-		BumpTimestampMS:  time.Now().UnixMilli(),
++		BumpTimestampMS:  bumpTS,
+ 		TAMThreadSubtype: 0,
+ 	})
+ 	if err != nil {
 diff --git a/pkg/messagix/e2ee-register.go b/pkg/messagix/e2ee-register.go
 index 428ffdd..864ba8c 100644
 --- a/pkg/messagix/e2ee-register.go

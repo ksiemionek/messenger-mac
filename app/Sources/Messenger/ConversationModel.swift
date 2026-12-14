@@ -37,6 +37,7 @@ final class ConversationModel {
     private var typingSent = false
     private var typingTask: Task<Void, Never>?
     private let pageSize = 50
+    private var askedForHistory = false
 
     init(roomID: String, app: AppModel) {
         self.roomID = roomID
@@ -98,6 +99,12 @@ final class ConversationModel {
             if members.isEmpty { await loadMembers() }
             if settings == nil { await loadSettings() }
             if messages.count < 15 && !reachedStart { await loadOlder() }
+            // an old one-to-one chat opened before its history came: ask Messenger for it once
+            if messages.isEmpty && !askedForHistory,
+               let room = app.rooms.first(where: { $0.roomId == roomID }), room.isDm, let user = room.dmUserId {
+                askedForHistory = true
+                _ = try? await Engine.shared.post("/api/chats/dm", ["user_id": user, "existing": true], timeout: 60)
+            }
         } catch {
             // engine not ready yet; will retry on next event
         }

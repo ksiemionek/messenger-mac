@@ -130,6 +130,13 @@ func (s *Store) DeleteRoom(ctx context.Context, roomID id.RoomID) error {
 	})
 }
 
+// MessageCount counts the messages and stickers kept for a room.
+func (s *Store) MessageCount(ctx context.Context, roomID id.RoomID) int {
+	var n int
+	_ = s.db.QueryRow(ctx, "SELECT COUNT(*) FROM lm_event WHERE room_id=$1 AND type IN ('m.room.message','m.sticker')", roomID).Scan(&n)
+	return n
+}
+
 func (s *Store) RoomExists(ctx context.Context, roomID id.RoomID) bool {
 	var x int
 	err := s.db.QueryRow(ctx, "SELECT 1 FROM lm_room WHERE room_id=$1", roomID).Scan(&x)

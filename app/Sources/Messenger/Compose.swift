@@ -21,12 +21,13 @@ extension AppModel {
     }
 
     /// Opens the chat with `person`, creating it on Messenger if needed, and selects it.
-    func openDM(with person: Person) async throws {
+    /// `existing`: a chat found by search, fetched without being created (and bumped) on Messenger.
+    func openDM(with person: Person, existing: Bool = false) async throws {
         if let existing = rooms.first(where: { $0.isDm && ($0.dmUserId == person.mxid || $0.dmUserId == person.id) }) {
             selectedRoomID = existing.roomId
             return
         }
-        let resp = try await Engine.shared.post("/api/chats/dm", ["user_id": person.mxid.isEmpty ? person.id : person.mxid], timeout: 60)
+        let resp = try await Engine.shared.post("/api/chats/dm", ["user_id": person.mxid.isEmpty ? person.id : person.mxid, "existing": existing], timeout: 60)
         guard let roomID = resp["room_id"]?.string else { return }
         await openNewRoom(roomID)
     }

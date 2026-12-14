@@ -151,7 +151,7 @@ struct SidebarView: View {
                         .padding(.horizontal, 8).padding(.top, 12).padding(.bottom, 2)
                     ForEach(app.peopleResults) { p in
                         Button {
-                            Task { try? await app.openDM(with: p) }
+                            Task { try? await app.openDM(with: p, existing: true) }
                         } label: {
                             HStack(spacing: 12) {
                                 Avatar(path: p.avatar, name: p.name, size: 40)
