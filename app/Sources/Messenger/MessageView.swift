@@ -329,7 +329,9 @@ struct MessageRow: View, Equatable {
         } else if msg.kind == "notice" && msg.body.hasPrefix("Failed to transfer") {
             FailedMediaView(msg: msg, conv: conv, shape: bubbleShape, textScale: textScale)
         } else if msg.isOnlyEmoji {
-            Text(msg.body).font(.system(size: 40 * textScale))
+            // smaller the more there are, like the phone
+            let n = msg.body.filter { !$0.isWhitespace }.count
+            Text(msg.body).font(.system(size: (n <= 3 ? 40 : n <= 6 ? 32 : 26) * textScale))
         } else {
             BubbleStack(trailing: msg.fromMe) {
                 if let media = msg.media { mediaView(media) }
@@ -636,7 +638,7 @@ struct MessageRow: View, Equatable {
             return
         }
         // a click on a picture or video opens or plays it; it doesn't also bring up the time and "seen by"
-        if msg.kind == "image" || msg.kind == "video" { return }
+        if msg.kind == "image" || msg.kind == "video" || msg.kind == "audio" { return }
         pendingClick = Task { @MainActor in
             try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
             guard !Task.isCancelled else { return }

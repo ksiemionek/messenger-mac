@@ -146,6 +146,24 @@ struct SidebarView: View {
                             Button("Usuń czat…", role: .destructive) { app.deleteChat(room) }
                         }
                 }
+                if !compact, !app.peopleResults.isEmpty, app.search.count >= 2 {
+                    Text("Osoby").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.top, 12).padding(.bottom, 2)
+                    ForEach(app.peopleResults) { p in
+                        Button {
+                            Task { try? await app.openDM(with: p) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Avatar(path: p.avatar, name: p.name, size: 40)
+                                Text(p.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 if !compact, !app.search.trimmingCharacters(in: .whitespaces).isEmpty, app.search.count >= 2 {
                     HStack(spacing: 6) {
                         Text("Wiadomości").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -157,7 +175,7 @@ struct SidebarView: View {
                             .onTapGesture { app.open(r) }
                     }
                 }
-                if app.filteredRooms.isEmpty && (app.search.isEmpty || (app.messageResults.isEmpty && !app.searchingMessages)) {
+                if app.filteredRooms.isEmpty && (app.search.isEmpty || (app.messageResults.isEmpty && app.peopleResults.isEmpty && !app.searchingMessages)) {
                     VStack(spacing: 8) {
                         if app.rooms.isEmpty {
                             ProgressView()

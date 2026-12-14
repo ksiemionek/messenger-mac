@@ -32,6 +32,8 @@ final class AppModel {
     /// messages matching `search`, newest first, from all chats
     var messageResults: [SearchResult] = []
     var searchingMessages = false
+    /// people on Messenger matching `search`, for chats not on this Mac yet (older ones aren't synced)
+    var peopleResults: [Person] = []
     @ObservationIgnored private var messageSearchTask: Task<Void, Never>?
     /// set when a search result is opened; the conversation scrolls to it once shown
     var pendingJump: JumpRequest?
@@ -104,6 +106,7 @@ final class AppModel {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
         guard q.count >= 2 else {
             messageResults = []
+            peopleResults = []
             searchingMessages = false
             return
         }
@@ -115,6 +118,11 @@ final class AppModel {
             guard !Task.isCancelled else { return }
             messageResults = resp?.results ?? []
             searchingMessages = false
+            let people = (try? await searchPeople(q)) ?? []
+            guard !Task.isCancelled else { return }
+            // the ones whose chat already shows in the list above are left out
+            let shown = Set(filteredRooms.compactMap(\.dmUserId))
+            peopleResults = people.filter { !shown.contains($0.mxid) && !shown.contains($0.id) }
         }
     }
 
