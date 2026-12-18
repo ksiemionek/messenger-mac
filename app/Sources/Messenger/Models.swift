@@ -135,7 +135,13 @@ struct SearchResult: Decodable, Hashable, Identifiable {
     var id: String { message.eventId }
 }
 
-struct SearchResponse: Decodable { var results: [SearchResult] }
+struct SearchResponse: Decodable {
+    var results: [SearchResult]
+    /// every match in the chat, also the ones in later pages
+    var total: Int?
+    /// where the next page starts; missing after the last one
+    var next: Int?
+}
 
 /// "Open this chat and scroll to that message", e.g. after picking a search result.
 struct JumpRequest: Equatable {

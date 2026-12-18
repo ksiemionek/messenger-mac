@@ -46,6 +46,11 @@ struct ConversationView: View {
     @State private var searching = false
     @State private var searchText = ""
     @State private var searchResults: [Message] = []
+    /// the text the results are for, all its matches, and where the ones not loaded yet start
+    @State private var searchedText = ""
+    @State private var searchTotal = 0
+    @State private var searchNext: Int?
+    @State private var searchLoadingMore = false
     @State private var searchIndex = 0
     @State private var searchBusy = false
     /// the list of matches under the search field, like the phone's search results
@@ -509,7 +514,7 @@ struct ConversationView: View {
     private func closeSearch() {
         searching = false
         searchText = ""
-        searchResults = []
+        setResults(nil, for: "")
         searchIndex = 0
         showSearchList = false
     }
@@ -536,14 +541,14 @@ struct ConversationView: View {
             if searchBusy {
                 ProgressView().controlSize(.small)
             } else if !searchText.trimmingCharacters(in: .whitespaces).isEmpty, searchText.count >= 2 {
-                Text(searchResults.isEmpty ? "Brak wyników" : "\(searchIndex + 1) z \(searchResults.count)")
+                Text(searchResults.isEmpty ? "Brak wyników" : "\(searchIndex + 1) z \(searchTotal)")
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
             Button { showSearchList.toggle() } label: { Image(systemName: "list.bullet") }
                 .disabled(searchResults.isEmpty)
                 .help(showSearchList ? "Ukryj wyniki" : "Pokaż wszystkie wyniki")
             Button { step(1) } label: { Image(systemName: "chevron.up") }
-                .disabled(searchIndex + 1 >= searchResults.count)
+                .disabled(searchIndex + 1 >= searchTotal)
                 .help("Starsze")
             Button { step(-1) } label: { Image(systemName: "chevron.down") }
                 .disabled(searchIndex == 0 || searchResults.isEmpty)
@@ -557,18 +562,42 @@ struct ConversationView: View {
         // here ran up under the title bar and covered the header
         .task(id: searchText) {
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard q.count >= 2 else { searchResults = []; searchBusy = false; return }
+            guard q.count >= 2 else { setResults(nil, for: ""); searchBusy = false; return }
             searchBusy = true
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             let found = await conv.search(q)
             guard !Task.isCancelled else { return }
             searchBusy = false
-            searchResults = found
+            setResults(found, for: q)
             searchIndex = 0
             // the matches as a list first; picking one (or the arrows / Return) goes to it in the chat
-            showSearchList = !found.isEmpty
+            showSearchList = !searchResults.isEmpty
         }
+    }
+
+    private func setResults(_ page: SearchResponse?, for text: String) {
+        searchResults = page?.results.map(\.message) ?? []
+        searchedText = text
+        searchLoadingMore = false
+        searchNext = page?.next
+        searchTotal = searchNext == nil ? searchResults.count : page?.total ?? searchResults.count
+    }
+
+    /// Adds the next page of older matches, if there is one.
+    private func loadMoreResults() async {
+        guard let from = searchNext, !searchLoadingMore else { return }
+        let text = searchedText
+        searchLoadingMore = true
+        defer { searchLoadingMore = false }
+        let page = await conv.search(text, from: from)
+        // another search started meanwhile
+        guard let page, text == searchedText, from == searchNext else { return }
+        // a message that came in between pages moves the rest down by one, so one match can come twice
+        let known = Set(searchResults.map(\.eventId))
+        searchResults += page.results.map(\.message).filter { !known.contains($0.eventId) }
+        searchNext = page.next
+        searchTotal = page.next == nil ? searchResults.count : max(page.total ?? 0, searchResults.count)
     }
 
     /// Every match: who wrote it, the text with the match in bold, and when.
@@ -591,6 +620,12 @@ struct ConversationView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(RowButtonStyle())
+                }
+                if searchNext != nil {
+                    // a new id for each page, so reaching the end of that page loads the one after it
+                    ProgressView().controlSize(.small).padding(8)
+                        .id("more-\(searchResults.count)")
+                        .task { await loadMoreResults() }
                 }
             }
             .padding(6)
@@ -638,10 +673,15 @@ struct ConversationView: View {
         }
         showSearchList = false
         let i = searchIndex + d
-        guard searchResults.indices.contains(i) else { return }
-        searchIndex = i
-        let m = searchResults[i]
-        Task { await show(m.eventId, ts: m.ts) }
+        Task {
+            // the list may be loading that same page already
+            while searchLoadingMore { try? await Task.sleep(for: .milliseconds(30)) }
+            if i >= searchResults.count { await loadMoreResults() }
+            guard searching, searchIndex + d == i, searchResults.indices.contains(i) else { return }
+            searchIndex = i
+            let m = searchResults[i]
+            await show(m.eventId, ts: m.ts)
+        }
     }
 
     /// Loads history back to the message if needed, then scrolls to it and highlights it.

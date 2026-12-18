@@ -226,9 +226,9 @@ final class ConversationModel {
         }
     }
 
-    func search(_ text: String) async -> [Message] {
-        let resp = try? await Engine.shared.request("GET", "/api/search", query: ["q": text, "room": roomID, "limit": "200"], as: SearchResponse.self)
-        return resp?.results.map(\.message) ?? []
+    /// One page of the messages containing `text`, newest first.
+    func search(_ text: String, from offset: Int = 0) async -> SearchResponse? {
+        try? await Engine.shared.request("GET", "/api/search", query: ["q": text, "room": roomID, "limit": "100", "offset": String(offset)], as: SearchResponse.self)
     }
 
     func loadSettings() async {
