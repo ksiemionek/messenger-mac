@@ -444,16 +444,21 @@ final class AudioPlayback {
     var elapsed: Double = 0
     /// 1, 1.5 or 2, like the phone app; kept for the next message
     var rate: Float = 1
+    /// length of the message in `playingURL`, once known from the file itself
+    var duration: Double = 0
+    /// a message that couldn't be played, until it is tried again
+    var failedURL: URL?
     private var player: AVPlayer?
     private var observer: Any?
+    private var statusWatch: NSKeyValueObservation?
+    private var loading: Task<Void, Never>?
 
     /// play, pause, or resume `url`
     func toggle(_ url: URL) {
-        if playingURL == url, let player {
-            if isPlaying { player.pause(); isPlaying = false } else { player.rate = rate; isPlaying = true }
-            return
-        }
-        start(url, at: 0)
+        guard playingURL == url else { start(url, at: 0); return }
+        isPlaying.toggle()
+        // still loading: `start` looks at isPlaying once the file is there
+        player?.rate = isPlaying ? rate : 0
     }
 
     /// 1× → 1.5× → 2× → 1×
@@ -465,44 +470,66 @@ final class AudioPlayback {
     /// jump to a fraction of `url`, starting it if another message (or none) is playing
     func seek(_ url: URL, to fraction: Double) {
         let f = min(max(fraction, 0), 1)
-        guard playingURL == url, let player, let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 else {
+        guard playingURL == url, let player, duration > 0 else {
             start(url, at: f)
             return
         }
-        player.seek(to: CMTime(seconds: d * f, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: duration * f, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         progress = f
-        elapsed = d * f
+        elapsed = duration * f
     }
 
     private func start(_ url: URL, at fraction: Double) {
         stop()
-        let p = AVPlayer(url: url)
-        // keeps the voice's pitch when sped up
-        p.currentItem?.audioTimePitchAlgorithm = .timeDomain
-        player = p
+        failedURL = nil
         playingURL = url
-        observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { [weak self] t in
-            MainActor.assumeIsolated {
-                guard let self, let d = self.player?.currentItem?.duration.seconds, d.isFinite, d > 0 else { return }
-                self.progress = min(t.seconds / d, 1)
-                self.elapsed = t.seconds
-                if t.seconds >= d - 0.05 { self.stop() }
-            }
-        }
-        if fraction > 0 {
-            Task { @MainActor in
-                guard let item = p.currentItem else { return }
-                let d = (try? await item.asset.load(.duration).seconds) ?? 0
-                if d.isFinite, d > 0 { await p.seek(to: CMTime(seconds: d * fraction, preferredTimescale: 600)) }
-                if self.player === p { p.rate = self.rate }
-            }
-        } else {
-            p.rate = rate
-        }
+        progress = fraction
         isPlaying = true
+        loading = Task { @MainActor in
+            // from a local copy: over HTTP the player goes by the type the message was sent with, and
+            // silently plays nothing when that is missing or wrong
+            guard let file = try? await AudioFiles.shared.local(url) else {
+                if !Task.isCancelled { fail(url) }
+                return
+            }
+            let asset = AVURLAsset(url: file)
+            let d = (try? await asset.load(.duration).seconds) ?? 0
+            guard !Task.isCancelled else { return }
+            guard d.isFinite, d > 0 else { fail(url); return }
+            duration = d
+            let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            // keeps the voice's pitch when sped up
+            p.currentItem?.audioTimePitchAlgorithm = .timeDomain
+            player = p
+            statusWatch = p.currentItem?.observe(\.status) { [weak self] item, _ in
+                guard item.status == .failed else { return }
+                Task { @MainActor in if self?.player === p { self?.fail(url) } }
+            }
+            if fraction > 0 {
+                await p.seek(to: CMTime(seconds: d * fraction, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                guard !Task.isCancelled, player === p else { return }
+            }
+            observer = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { [weak self] t in
+                MainActor.assumeIsolated {
+                    guard let self, self.player === p else { return }
+                    self.progress = min(t.seconds / d, 1)
+                    self.elapsed = t.seconds
+                    if t.seconds >= d - 0.05 { self.stop() }
+                }
+            }
+            if isPlaying { p.rate = rate }
+        }
+    }
+
+    private func fail(_ url: URL) {
+        stop()
+        failedURL = url
     }
 
     func stop() {
+        loading?.cancel()
+        loading = nil
+        statusWatch = nil
         if let observer { player?.removeTimeObserver(observer) }
         observer = nil
         player?.pause()
@@ -511,6 +538,53 @@ final class AudioPlayback {
         isPlaying = false
         progress = 0
         elapsed = 0
+        duration = 0
+    }
+}
+
+/// Voice messages as files on disk, named after what they really contain rather than the type they were sent with.
+@MainActor
+final class AudioFiles {
+    static let shared = AudioFiles()
+    private let dir = FileManager.default.temporaryDirectory.appendingPathComponent("messenger-audio", isDirectory: true)
+    private var tasks: [URL: Task<URL, Error>] = [:]
+
+    init() {
+        // copies left by the previous run
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    func local(_ url: URL) async throws -> URL {
+        if let t = tasks[url], let file = try? await t.value, FileManager.default.fileExists(atPath: file.path) { return file }
+        let dir = dir
+        let t = Task.detached(priority: .userInitiated) { () throws -> URL in
+            let (data, resp) = try await URLSession.shared.data(from: url)
+            guard (resp as? HTTPURLResponse)?.statusCode ?? 200 < 300, !data.isEmpty else { throw URLError(.badServerResponse) }
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent(UUID().uuidString + "." + Self.fileExtension(data))
+            try data.write(to: file)
+            return file
+        }
+        tasks[url] = t
+        do { return try await t.value } catch { tasks[url] = nil; throw error }
+    }
+
+    nonisolated static func fileExtension(_ data: Data) -> String {
+        let b = [UInt8](data.prefix(12))
+        func has(_ s: String, at i: Int = 0) -> Bool { b.count >= i + s.utf8.count && Array(b[i..<(i + s.utf8.count)]) == Array(s.utf8) }
+        if has("ftyp", at: 4) { return "m4a" }
+        if has("OggS") { return "ogg" }
+        if has("RIFF") { return "wav" }
+        if has("caff") { return "caf" }
+        if has("#!AMR") { return "amr" }
+        if has("fLaC") { return "flac" }
+        if has("ID3") { return "mp3" }
+        if b.count > 1, b[0] == 0xFF {
+            if b[1] & 0xF6 == 0xF0 { return "aac" }
+            if b[1] & 0xE0 == 0xE0 { return "mp3" }
+        }
+        return "m4a"
     }
 }
 
@@ -537,11 +611,7 @@ final class Waveforms {
     }
 
     nonisolated private static func compute(_ url: URL, count: Int) async throws -> [Float] {
-        let (data, _) = try await URLSession.shared.data(from: url)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
-        try data.write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        let file = try AVAudioFile(forReading: tmp)
+        let file = try AVAudioFile(forReading: try await AudioFiles.shared.local(url))
         let frames = AVAudioFrameCount(file.length)
         guard frames > 0, let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames) else { return placeholder(url, count: count) }
         try file.read(into: buf)

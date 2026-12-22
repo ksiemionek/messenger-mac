@@ -357,6 +357,7 @@
 "Czat wróci na listę po nowej wiadomości" = "The chat comes back with the next message";
 "Wstrzymaj" = "Pause";
 "Odtwórz" = "Play";
+"Nie udało się odtworzyć" = "Couldn't play this";
 "Prędkość odtwarzania" = "Playback speed";
 "1,5x" = "1.5x";
 "Wszyscy" = "All";

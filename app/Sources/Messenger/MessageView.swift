@@ -85,7 +85,7 @@ enum ImageClipboard {
     }
 }
 
-/// Text with clickable links. NSDataDetector is costly to create and run, so it is shared and its results cached.
+/// The links in a text. NSDataDetector is costly to create and run, so it is shared and its results cached.
 enum Linkifier {
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
@@ -93,26 +93,16 @@ enum Linkifier {
     static func firstURL(_ text: String) -> URL? {
         detector?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))?.url
     }
-    private final class Box { let value: AttributedString; init(_ v: AttributedString) { value = v } }
+    private final class Box { let value: [(NSRange, URL)]; init(_ v: [(NSRange, URL)]) { value = v } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 2000; return c }()
 
-    static func attributed(_ text: String) -> AttributedString {
+    static func links(_ text: String) -> [(NSRange, URL)] {
         // links need a dot or a scheme; skip the detector for plain chat lines
-        guard text.contains(".") || text.contains(":") else { return AttributedString(text) }
+        guard text.contains(".") || text.contains(":") else { return [] }
         if let hit = cache.object(forKey: text as NSString) { return hit.value }
-        var attr = AttributedString(text)
-        if let detector {
-            let ns = text as NSString
-            for match in detector.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                guard let url = match.url, let range = Range(match.range, in: text),
-                      let lower = AttributedString.Index(range.lowerBound, within: attr),
-                      let upper = AttributedString.Index(range.upperBound, within: attr) else { continue }
-                attr[lower..<upper].link = url
-                attr[lower..<upper].underlineStyle = .single
-            }
-        }
-        cache.setObject(Box(attr), forKey: text as NSString)
-        return attr
+        let found = (detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []).compactMap { m in m.url.map { (m.range, $0) } }
+        cache.setObject(Box(found), forKey: text as NSString)
+        return found
     }
 }
 
@@ -173,6 +163,7 @@ struct MessageRow: View, Equatable {
     @State private var pendingClick: Task<Void, Never>?
     /// when a link in this message was last opened: that click isn't also a click on the message
     @State private var linkOpenedAt = Date.distantPast
+    @State private var lastClickAt: TimeInterval = 0
     /// room under a bubble for its reaction pill, which overlaps the bubble's bottom edge by 5 pt
     static let reactionRoom: CGFloat = 15
     /// the reaction pill's height
@@ -271,7 +262,7 @@ struct MessageRow: View, Equatable {
                             // stays as it is, like on the phone
                             .brightness(highlighted ? 0.16 : (msg.fromMe ? -0.08 * reveal : 0))
                             .animation(.spring(response: 0.32, dampingFraction: 0.55), value: highlighted)
-                            .simultaneousGesture(TapGesture().onEnded { bubbleClicked() })
+                            .simultaneousGesture(TapGesture().onEnded { bubbleClicked(NSApp.currentEvent?.clickCount ?? 1) })
                             .overlay(alignment: .bottomTrailing) { reactionsBadge }
                             .contextMenu { menuItems }
                             .padding(.bottom, hasReactions ? Self.reactionRoom : 0)
@@ -378,12 +369,10 @@ struct MessageRow: View, Equatable {
     }
 
     private var textBubble: some View {
-        Text(linkified(msg.body))
-            .environment(\.openURL, OpenURLAction { _ in linkOpenedAt = Date(); return .systemAction })
-            .font(.system(size: 14.5 * textScale))
-            .italic(msg.kind == "emote")
-            .foregroundStyle(msg.fromMe ? theme.outgoingText : theme.incomingTextColor)
-            .tint(msg.fromMe ? theme.outgoingText : theme.accent)
+        SelectableText(text: msg.body, size: 14.5 * textScale, italic: msg.kind == "emote",
+                       color: msg.fromMe ? theme.outgoingText : theme.incomingTextColor,
+                       linkColor: msg.fromMe ? theme.outgoingText : theme.accent,
+                       onClick: { bubbleClicked($0) }, onOpenLink: { linkOpenedAt = Date() })
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background {
                 if msg.fromMe {
@@ -396,8 +385,6 @@ struct MessageRow: View, Equatable {
             }
             .opacity(msg.status == "sending" ? 0.7 : 1)
     }
-
-    private func linkified(_ text: String) -> AttributedString { Linkifier.attributed(text) }
 
     private func mediaSize(_ m: MediaInfo, maxW: CGFloat = 300, maxH: CGFloat = 340) -> CGSize {
         let w = CGFloat(m.width ?? 0), h = CGFloat(m.height ?? 0)
@@ -627,10 +614,15 @@ struct MessageRow: View, Equatable {
     /// One click shows the time and "seen by"; a double click only reacts with the first of the quick
     /// reactions, like a double tap on the phone. So a single click waits out the double-click time
     /// before it counts, and a second click in that time cancels it.
-    private func bubbleClicked() {
+    private func bubbleClicked(_ clicks: Int) {
+        // over the words both the text and the row's own gesture report the same click
+        if let e = NSApp.currentEvent {
+            guard e.timestamp != lastClickAt else { return }
+            lastClickAt = e.timestamp
+        }
         pendingClick?.cancel()
         pendingClick = nil
-        if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+        if clicks >= 2 {
             guard !msg.deleted,
                   let first = Prefs.split(UserDefaults.standard.string(forKey: PrefKey.quickReactions) ?? "").first
             else { return }
@@ -673,7 +665,7 @@ struct MessageRow: View, Equatable {
             if !msg.body.isEmpty {
                 Button("Kopiuj") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(msg.body, forType: .string)
+                    NSPasteboard.general.setString(MessageTextView.selection(in: msg.body) ?? msg.body, forType: .string)
                 }
             }
             if let m = msg.media, let url = Engine.shared.mediaURL(m.url), msg.kind == "image" || msg.kind == "sticker" {
@@ -845,36 +837,45 @@ struct VoiceMessageView: View {
     let theme: ChatTheme
     private var playback: AudioPlayback { AudioPlayback.shared }
     @State private var bars: [Float] = []
-    private static let barCount = 30
+    /// where the knob is while it is being dragged
+    @State private var scrub: Double?
+    private static let barCount = 26
+    private static let barStep: CGFloat = 5.5
+    private static let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
+    /// like the phone: a see-through play circle, tall bars with a knob on them, the time above the speed
     var body: some View {
         let active = playback.playingURL == url
         let playing = active && playback.isPlaying
+        let failed = playback.failedURL == url
         let fg = fromMe ? theme.outgoingText : theme.incomingTextColor
-        HStack(spacing: 10) {
-            // like the phone: a filled circle with the play/pause glyph
+        HStack(spacing: 11) {
             Button { playback.toggle(url) } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(fromMe ? (theme.colors.first ?? theme.accent) : .white)
+                Image(systemName: failed ? "exclamationmark" : playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(fg.opacity(0.9))
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(fromMe ? theme.outgoingText : theme.accent))
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(fg.opacity(0.2)))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(playing ? "Wstrzymaj" : "Odtwórz")
+            .help(failed ? "Nie udało się odtworzyć" : playing ? "Wstrzymaj" : "Odtwórz")
 
-            waveform(progress: active ? playback.progress : 0, color: fg)
-                .frame(width: CGFloat(Self.barCount) * 4.5, height: 26)
+            waveform(progress: scrub ?? (active ? playback.progress : nil), color: fg)
+                .frame(width: CGFloat(Self.barCount) * Self.barStep, height: 42)
 
-            HStack(spacing: 6) {
+            VStack(spacing: 5) {
+                // while playing, the time left
+                Text(timeText(active ? max(length - (scrub.map { $0 * length } ?? playback.elapsed), 0) : length))
+                    .font(.system(size: 13).monospacedDigit()).foregroundStyle(fg)
                 if active {
                     // 1× → 1.5× → 2× → 1×, like the phone
                     Button { playback.cycleRate() } label: {
                         Text(rateText)
-                            .font(.system(size: 11, weight: .bold)).monospacedDigit()
+                            .font(.system(size: 12, weight: .medium)).monospacedDigit()
                             .foregroundStyle(fg)
-                            .padding(.horizontal, 7).frame(height: 20)
+                            .frame(width: 36, height: 18)
                             .background(Capsule().fill(fg.opacity(0.2)))
                             .contentShape(Capsule())
                     }
@@ -882,16 +883,14 @@ struct VoiceMessageView: View {
                     .help("Prędkość odtwarzania")
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
-                // while playing, the time left
-                Text(timeText(active ? max(durationSeconds - playback.elapsed, 0) : durationSeconds))
-                    .font(.system(size: 12.5).monospacedDigit()).foregroundStyle(fg)
-                    .frame(minWidth: 30, alignment: .trailing)
             }
+            .frame(width: 38)
             .animation(.spring(response: 0.3, dampingFraction: 0.75), value: active)
         }
-        .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
+        .padding(.leading, 11).padding(.trailing, 11)
+        .frame(height: 60)
         .background {
-            if fromMe { ViewportGradient(colors: theme.colors, shape: Capsule()) } else { Capsule().fill(background) }
+            if fromMe { ViewportGradient(colors: theme.colors, shape: Self.shape) } else { Self.shape.fill(background) }
         }
         .task(id: url) {
             if let c = Waveforms.shared.cached(url) { bars = c; return }
@@ -900,27 +899,45 @@ struct VoiceMessageView: View {
         }
     }
 
-    private func waveform(progress: Double, color: Color) -> some View {
+    /// `progress` is nil when the message isn't playing: every bar is lit and there is no knob
+    private func waveform(progress: Double?, color: Color) -> some View {
         GeometryReader { geo in
-            let shown = bars.isEmpty ? Array(repeating: Float(0.15), count: Self.barCount) : bars
+            let shown = bars.isEmpty ? Array(repeating: Float(0.2), count: Self.barCount) : bars
             let step = geo.size.width / CGFloat(shown.count)
             HStack(alignment: .center, spacing: 0) {
                 ForEach(shown.indices, id: \.self) { i in
-                    let played = (Double(i) + 0.5) / Double(shown.count) <= progress
+                    let lit = progress.map { (Double(i) + 0.5) / Double(shown.count) <= $0 } ?? true
                     Capsule()
-                        .fill(color.opacity(played || progress == 0 ? 1 : 0.4))
-                        .frame(width: 2.5, height: max(3, geo.size.height * CGFloat(shown[i])))
+                        .fill(color.opacity(lit ? 1 : 0.45))
+                        .frame(width: 3, height: max(7, geo.size.height * CGFloat(shown[i])))
                         .frame(width: step)
                 }
             }
             .frame(maxHeight: .infinity)
+            .overlay(alignment: .leading) {
+                if let progress {
+                    Circle().fill(color)
+                        .frame(width: 12, height: 12)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .offset(x: geo.size.width * progress - 6)
+                }
+            }
             .contentShape(Rectangle())
-            // a click on the wave jumps there
-            .onTapGesture(coordinateSpace: .local) { p in playback.seek(url, to: p.x / max(geo.size.width, 1)) }
+            // a click on the wave jumps there; dragging moves the knob
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in scrub = min(max(g.location.x / max(geo.size.width, 1), 0), 1) }
+                .onEnded { g in
+                    playback.seek(url, to: g.location.x / max(geo.size.width, 1))
+                    scrub = nil
+                })
         }
     }
 
-    private var durationSeconds: Double { Double(durationMs ?? 0) / 1000 }
+    /// seconds: from the file once it is loaded, as some messages come without a length
+    private var length: Double {
+        if playback.playingURL == url, playback.duration > 0 { return playback.duration }
+        return Double(durationMs ?? 0) / 1000
+    }
 
     private var rateText: String {
         switch playback.rate {
