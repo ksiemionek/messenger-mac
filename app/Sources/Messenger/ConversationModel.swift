@@ -292,7 +292,7 @@ final class ConversationModel {
         Task {
             guard let msg = try? await Engine.shared.request("GET", "/api/messages/\(eventID)", as: Message.self) else { return }
             upsert(msg)
-            if !msg.fromMe, app.selectedRoomID == roomID, NSApp.isActive {
+            if !msg.fromMe, app.isLooking(at: roomID) {
                 app.markRead(roomID)
             }
         }

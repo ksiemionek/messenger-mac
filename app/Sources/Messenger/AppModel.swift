@@ -321,6 +321,12 @@ final class AppModel {
         NSApp.dockTile.badgeLabel = n > 0 && UserDefaults.standard.bool(forKey: PrefKey.notifBadge) ? String(n) : nil
     }
 
+    /// The chat is open in a window that has the focus. Behind another app, minimised or closed it isn't being
+    /// looked at, so what arrives stays unread.
+    func isLooking(at roomID: String) -> Bool {
+        NSApp.isActive && NSApp.keyWindow != nil && selectedRoomID == roomID
+    }
+
     func markRead(_ roomID: String) {
         if let i = rooms.firstIndex(where: { $0.roomId == roomID }), rooms[i].isUnread {
             rooms[i].unread = 0
@@ -379,7 +385,7 @@ final class AppModel {
             if let sender = data["sender"] as? String {
                 typing[roomID]?[sender] = nil
             }
-            let visible = NSApp.isActive && selectedRoomID == roomID && NSApp.keyWindow != nil
+            let visible = isLooking(at: roomID)
             let reaction = data["reaction"] as? String
             // a reaction to my message in the chat being looked at is seen right away (muted or not)
             if reaction != nil, visible { markRead(roomID) }

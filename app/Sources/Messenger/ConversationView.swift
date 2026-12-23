@@ -6,7 +6,6 @@ struct ConversationView: View {
     let room: Room
     @Bindable var conv: ConversationModel
     @Environment(AppModel.self) private var app
-    @Environment(\.controlActiveState) private var activeState
     @Environment(\.colorScheme) private var scheme
     @State private var dropTargeted = false
     @State private var atBottom = true
@@ -192,9 +191,19 @@ struct ConversationView: View {
             app.pendingJump = nil
             Task { await show(j.eventID, ts: j.ts) }
         }
-        .onChange(of: activeState) { _, s in
-            if s == .key, room.isUnread { app.markRead(room.roomId) }
+        // coming back to the window reads what arrived meanwhile. The window can get the focus before the app
+        // counts as active, so both are listened to
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in readIfLooking() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in readIfLooking() }
+        // the count can come in just after the window got the focus. Only the count: a chat marked as unread
+        // by hand stays that way
+        .onChange(of: room.unread) { _, n in
+            if n > 0, app.isLooking(at: room.roomId) { app.markRead(room.roomId) }
         }
+    }
+
+    private func readIfLooking() {
+        if room.isUnread, app.isLooking(at: room.roomId) { app.markRead(room.roomId) }
     }
 
     /// A file dropped from Finder comes as its URL. One dragged out of Photos (or a browser) is only promised:
