@@ -1,3 +1,71 @@
+diff --git a/pkg/connector/backfill_e2ee.go b/pkg/connector/backfill_e2ee.go
+index ae1ee69..26ed532 100644
+--- a/pkg/connector/backfill_e2ee.go
++++ b/pkg/connector/backfill_e2ee.go
+@@ -14,12 +14,30 @@ import (
+ 	"go.mau.fi/whatsmeow/types/events"
+ 	"google.golang.org/protobuf/proto"
+ 	"maunium.net/go/mautrix/bridgev2"
++	"maunium.net/go/mautrix/bridgev2/networkid"
+ 
+ 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
+ 	"go.mau.fi/mautrix-meta/pkg/metaid"
++	"go.mau.fi/mautrix-meta/pkg/msgconv"
+ 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
+ )
+ 
++type onlyMessagesKey struct{}
++
++// WithOnlyMessages limits fetching of encrypted history to the given messages, so the attachments of the
++// others aren't downloaded again.
++func WithOnlyMessages(ctx context.Context, ids map[networkid.MessageID]bool) context.Context {
++	return context.WithValue(ctx, onlyMessagesKey{}, ids)
++}
++
++type viewOnceKindsKey struct{}
++
++// WithViewOnceKinds makes fetching of encrypted history only note which messages are view-once photos and
++// videos (see msgconv.ViewOnceKind) in the given map, without converting anything.
++func WithViewOnceKinds(ctx context.Context, kinds map[networkid.MessageID]string) context.Context {
++	return context.WithValue(ctx, viewOnceKindsKey{}, kinds)
++}
++
+ func (m *MetaClient) decodeArchiveMessage(portal *bridgev2.Portal, message *waArmadilloBackupMessage.BackupMessage, timestampMS int64) (*WAMessageEvent, error) {
+ 	var decoded events.FBMessage
+ 	switch payload := message.GetPayload().(type) {
+@@ -70,6 +88,15 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
+ 	if err != nil || parent == nil {
+ 		return nil, err
+ 	}
++	if only, ok := ctx.Value(onlyMessagesKey{}).(map[networkid.MessageID]bool); ok && !only[parent.GetID()] {
++		return nil, nil
++	}
++	if kinds, ok := ctx.Value(viewOnceKindsKey{}).(map[networkid.MessageID]string); ok {
++		if kind := msgconv.ViewOnceKind(parent.FBMessage); kind != "" {
++			kinds[parent.GetID()] = kind
++		}
++		return nil, nil
++	}
+ 	type archiveReaction struct {
+ 		message     *WAMessageEvent
+ 		timestampMS int64
+@@ -156,7 +183,15 @@ func (m *MetaClient) convertArchiveMessage(ctx context.Context, portal *bridgev2
+ 		}
+ 		ctx = context.WithValue(ctx, mediadl.ContextKeyWAMediaPaths, paths)
+ 	}
+-	converted := m.Main.MsgConv.WhatsAppToMatrix(ctx, portal, m.Client, m.E2EEClient, m.UserLogin, intent, parent.GetID(), parent.FBMessage)
++	var converted *bridgev2.ConvertedMessage
++	if admin := message.Message.Message.GetMiTransportAdminMessage(); admin != nil && msgconv.AdminMessageText != nil {
++		converted, err = m.Main.MsgConv.AdminMessageToMatrix(ctx, admin.GetPayload(), parent.Info.Sender.User, string(m.UserLogin.ID))
++		if err != nil {
++			return nil, err
++		}
++	} else {
++		converted = m.Main.MsgConv.WhatsAppToMatrix(ctx, portal, m.Client, m.E2EEClient, m.UserLogin, intent, parent.GetID(), parent.FBMessage)
++	}
+ 	if latestEdit != nil && len(converted.Parts) > 0 {
+ 		metadata, ok := converted.Parts[0].DBMetadata.(*metaid.MessageMetadata)
+ 		if !ok {
 diff --git a/pkg/connector/handlemeta.go b/pkg/connector/handlemeta.go
 index a84d135..8c99552 100644
 --- a/pkg/connector/handlemeta.go
@@ -22,6 +90,23 @@ index a84d135..8c99552 100644
  	for _, cutover := range tbl.LSCreateOpenToE2EEThreadLink {
  		if err := m.storeThreadCutover(ctx, cutover); err != nil {
  			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to persist thread cutover mapping")
+diff --git a/pkg/connector/history.go b/pkg/connector/history.go
+index d5f666d..3025cc9 100644
+--- a/pkg/connector/history.go
++++ b/pkg/connector/history.go
+@@ -175,6 +175,12 @@ func (m *MetaClient) fetchEncryptedHistory(ctx context.Context, params bridgev2.
+ 		Forward:  params.Forward,
+ 	}
+ 	messages := page.Decrypt(ctx, device, chat.User, metaid.ParseUserLoginID(m.UserLogin.ID), chat.Server == types.GroupServer)
++	// attachments are downloaded through the encrypted connection, which may still be starting
++	if slices.ContainsFunc(messages, func(msg *securehistory.DecryptedMessage) bool { return len(msg.Attachments) > 0 }) {
++		if err = m.e2eeConnectWaiter.WaitTimeoutCtx(ctx, 20*time.Second); err != nil {
++			zerolog.Ctx(ctx).Warn().Err(err).Msg("Fetching history without the encrypted connection")
++		}
++	}
+ 	var newestTimestamp int64
+ 	for _, message := range messages {
+ 		converted, err := m.convertArchiveMessage(ctx, params.Portal, message)
 diff --git a/pkg/connector/startchat.go b/pkg/connector/startchat.go
 index 76173bd..751a585 100644
 --- a/pkg/connector/startchat.go
@@ -329,16 +414,100 @@ index a8e3e83..4017bed 100644
  	}
  	if len(cm.Parts) == 0 {
 diff --git a/pkg/msgconv/from-whatsapp.go b/pkg/msgconv/from-whatsapp.go
-index f7f1c47..16f82d2 100644
+index f7f1c47..1612d2f 100644
 --- a/pkg/msgconv/from-whatsapp.go
 +++ b/pkg/msgconv/from-whatsapp.go
-@@ -362,11 +362,15 @@ func (mc *MessageConverter) convertWhatsAppDocument(ctx context.Context, documen
+@@ -21,10 +21,12 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"html"
+ 	_ "image/gif"
+ 	_ "image/jpeg"
+ 	_ "image/png"
+ 	"net/url"
++	"strconv"
+ 	"strings"
+ 	"time"
+ 
+@@ -35,6 +37,7 @@ import (
+ 	"go.mau.fi/whatsmeow/proto/armadilloutil"
+ 	"go.mau.fi/whatsmeow/proto/instamadilloAddMessage"
+ 	"go.mau.fi/whatsmeow/proto/waArmadilloApplication"
++	"go.mau.fi/whatsmeow/proto/waArmadilloMiTransportAdminMessage"
+ 	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
+ 	"go.mau.fi/whatsmeow/proto/waCommon"
+ 	"go.mau.fi/whatsmeow/proto/waConsumerApplication"
+@@ -362,11 +365,78 @@ func (mc *MessageConverter) convertWhatsAppDocument(ctx context.Context, documen
  	return
  }
  
 +// KeepOriginalVoiceFormat skips the ogg/opus conversion (used by the native macOS client,
 +// whose AVPlayer plays the original AAC but not ogg).
 +var KeepOriginalVoiceFormat bool
++
++// AdminMessageText and ViewOnceActionText word the events shown in a chat (used by the native client).
++// The name function gives the name of a user, or an empty string if it isn't known.
++var (
++	AdminMessageText   func(msg *waArmadilloMiTransportAdminMessage.MiTransportAdminMessage, sender, self string, name func(id string) string) string
++	ViewOnceActionText func(action waArmadilloApplication.Armadillo_Content_RavenActionNotifMessage_ActionType, sender, self string, name func(id string) string) string
++)
++
++func (mc *MessageConverter) userName(ctx context.Context) func(string) string {
++	return func(userID string) string {
++		if _, err := strconv.ParseInt(userID, 10, 64); err != nil {
++			return ""
++		}
++		_, name, err := mc.getBasicUserInfo(ctx, networkid.UserID(userID))
++		if err != nil {
++			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to get the name of a user in a chat event")
++		}
++		return name
++	}
++}
++
++// ViewOnceKey marks a photo or video sent to be seen once ("once") or once more ("replay").
++const ViewOnceKey = "local.view_once"
++
++// ViewOnceKind is the value for ViewOnceKey, or empty for messages without such a limit.
++func ViewOnceKind(evt *events.FBMessage) string {
++	if evt.GetConsumerApplication().GetPayload().GetContent().GetViewOnceMessage() != nil {
++		return "once"
++	}
++	content := evt.GetArmadillo().GetPayload().GetContent()
++	raven := content.GetRavenMessage()
++	if raven == nil {
++		raven = content.GetRavenMessageMsgr()
++	}
++	if raven == nil {
++		return ""
++	}
++	switch raven.GetEphemeralType() {
++	case waArmadilloApplication.Armadillo_Content_RavenMessage_VIEW_ONCE:
++		return "once"
++	case waArmadilloApplication.Armadillo_Content_RavenMessage_ALLOW_REPLAY:
++		return "replay"
++	}
++	return ""
++}
++
++func noticePart(body string) *bridgev2.ConvertedMessagePart {
++	return &bridgev2.ConvertedMessagePart{
++		Type:    event.EventMessage,
++		Content: &event.MessageEventContent{MsgType: event.MsgNotice, Body: body},
++	}
++}
++
++// AdminMessageToMatrix converts a chat event (nickname, theme, members...) from the encrypted history.
++func (mc *MessageConverter) AdminMessageToMatrix(ctx context.Context, payload []byte, sender, self string) (*bridgev2.ConvertedMessage, error) {
++	var msg waArmadilloMiTransportAdminMessage.MiTransportAdminMessage
++	if err := proto.Unmarshal(payload, &msg); err != nil {
++		return nil, fmt.Errorf("invalid archived admin message: %w", err)
++	}
++	return &bridgev2.ConvertedMessage{
++		Parts: []*bridgev2.ConvertedMessagePart{noticePart(AdminMessageText(&msg, sender, self, mc.userName(ctx)))},
++	}, nil
++}
 +
  func (mc *MessageConverter) convertWhatsAppAudio(ctx context.Context, audio *waConsumerApplication.ConsumerApplication_AudioMessage) (converted, caption *bridgev2.ConvertedMessagePart, err error) {
  	// Treat all audio messages as voice messages, official clients don't set the flag for some reason
@@ -349,3 +518,54 @@ index f7f1c47..16f82d2 100644
  			data, err = ffmpeg.ConvertBytes(ctx, data, ".ogg", []string{}, []string{"-c:a", "libopus"}, mimeType)
  			if err != nil {
  				return data, mimeType, fileName, fmt.Errorf("%w audio to ogg/opus: %w", bridgev2.ErrMediaConvertFailed, err)
+@@ -788,6 +858,18 @@ func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent
+ 		parts = append(parts, part)
+ 	case *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage_:
+ 		return mc.waArmadilloGalleryToMatrix(ctx, content.ImageGalleryMessage), nil
++	case *waArmadilloApplication.Armadillo_Content_NoteReplyMessage_:
++		text := content.NoteReplyMessage.GetTextContent()
++		if text == nil {
++			text = &waCommon.MessageText{Text: proto.String("💬")}
++		}
++		part := mc.WhatsAppTextToMatrix(ctx, text)
++		if note := content.NoteReplyMessage.GetNoteText().GetText(); note != "" {
++			part.Content.EnsureHasHTML()
++			part.Content.Body = "„" + note + "”\n\n" + part.Content.Body
++			part.Content.FormattedBody = "<blockquote>" + html.EscapeString(note) + "</blockquote>" + part.Content.FormattedBody
++		}
++		parts = append(parts, part)
+ 	default:
+ 		zerolog.Ctx(ctx).Warn().Type("content_type", content).Msg("Unrecognized armadillo content type")
+ 		parts = append(parts, &bridgev2.ConvertedMessagePart{
+@@ -864,6 +946,14 @@ func (mc *MessageConverter) WhatsAppToMatrix(
+ 	case *waConsumerApplication.ConsumerApplication:
+ 		cm.Parts = mc.waConsumerToMatrix(ctx, typedMsg.GetPayload().GetContent())
+ 	case *waArmadilloApplication.Armadillo:
++		if action := typedMsg.GetPayload().GetContent().GetRavenActionNotifMessage(); action != nil && ViewOnceActionText != nil {
++			body := ViewOnceActionText(action.GetActionType(), evt.Info.Sender.User, string(userLogin.ID), mc.userName(ctx))
++			part := noticePart(body)
++			// only opening a photo is not worth a line in the chat
++			part.DontBridge = body == ""
++			cm.Parts = []*bridgev2.ConvertedMessagePart{part}
++			break
++		}
+ 		cm.Parts, replyOverride = mc.waArmadilloToMatrix(ctx, typedMsg.GetPayload().GetContent())
+ 	case *instamadilloAddMessage.AddMessagePayload:
+ 		cm.Parts, replyOverride = mc.instamadilloToMatrix(ctx, typedMsg)
+@@ -914,6 +1004,16 @@ func (mc *MessageConverter) WhatsAppToMatrix(
+ 			}}
+ 		}
+ 	}
++	if kind := ViewOnceKind(evt); kind != "" {
++		for _, part := range cm.Parts {
++			if part.Content != nil && (part.Content.MsgType == event.MsgImage || part.Content.MsgType == event.MsgVideo) {
++				if part.Extra == nil {
++					part.Extra = map[string]any{}
++				}
++				part.Extra[ViewOnceKey] = kind
++			}
++		}
++	}
+ 	if qm := evt.FBApplication.GetMetadata().GetQuotedMessage(); qm != nil {
+ 		pcp, _ := types.ParseJID(qm.GetParticipant())
+ 		// TODO what if participant is not set?

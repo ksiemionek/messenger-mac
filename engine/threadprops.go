@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -114,6 +115,7 @@ func (s *Store) InitThreads(ctx context.Context) error {
 	// added later; ignore "duplicate column" on existing databases
 	_, _ = s.db.Exec(ctx, "ALTER TABLE lm_theme ADD COLUMN sort_idx INTEGER NOT NULL DEFAULT 1000000")
 	_, _ = s.db.Exec(ctx, "ALTER TABLE lm_theme ADD COLUMN raw TEXT NOT NULL DEFAULT ''")
+	_, _ = s.db.Exec(ctx, "ALTER TABLE lm_thread ADD COLUMN sync_group INTEGER NOT NULL DEFAULT 0")
 	return nil
 }
 
@@ -274,6 +276,17 @@ func (e *Engine) onTable(ctx context.Context, login *bridgev2.UserLogin, tbl *ta
 	for _, t := range tbl.LSUpdateOrInsertThread {
 		setThread(t.ThreadKey, t.ThemeFbid, t.CustomEmoji, t.OutgoingBubbleColor, t.ThemeFbid != 0 || t.CustomEmoji != "")
 	}
+	setSyncGroup := func(key, group int64) {
+		if group != 0 {
+			_, _ = db.Exec(ctx, "UPDATE lm_thread SET sync_group=$2 WHERE thread_key=$1", strconv.FormatInt(key, 10), group)
+		}
+	}
+	for _, t := range tbl.LSDeleteThenInsertThread {
+		setSyncGroup(t.ThreadKey, t.SyncGroup)
+	}
+	for _, t := range tbl.LSUpdateOrInsertThread {
+		setSyncGroup(t.ThreadKey, t.SyncGroup)
+	}
 	for _, t := range tbl.LSUpdateThreadTheme {
 		e.log.Debug().Int64("thread", t.ThreadKey).Int64("u1", t.Unknown1).Int64("u2", t.Unknown2).Any("unrec", t.Unrecognized).Msg("Thread theme update")
 		if t.Unknown1 > 1000 {
@@ -370,7 +383,7 @@ func (e *Engine) onTable(ctx context.Context, login *bridgev2.UserLogin, tbl *ta
 		}
 	}
 	if len(tbl.LSDeleteThenInsertThread) > 0 {
-		e.store.KVSet(ctx, "thread_props_synced", "1")
+		e.store.KVSet(ctx, "thread_props_synced", "2")
 	}
 	for k := range changed {
 		for _, room := range e.roomsForThreadKey(ctx, k) {
@@ -414,6 +427,13 @@ func (e *Engine) threadFor(ctx context.Context, roomID id.RoomID) (*threadRef, e
 	if meta, ok := portal.Metadata.(*metaid.PortalMetadata); ok && meta.ThreadType.IsWhatsApp() && meta.FBThreadKey != 0 {
 		ref.key = meta.FBThreadKey
 		ref.syncGroup = 95
+	} else {
+		// changes sent to the wrong sync group are turned down (encrypted groups aren't in the usual one)
+		var group int64
+		_ = e.store.db.QueryRow(ctx, "SELECT sync_group FROM lm_thread WHERE thread_key=$1", strconv.FormatInt(ref.key, 10)).Scan(&group)
+		if group != 0 {
+			ref.syncGroup = group
+		}
 	}
 	if ul := e.login(ctx); ul != nil {
 		ref.client, _ = ul.Client.(*connector.MetaClient)
@@ -885,7 +905,13 @@ func (e *Engine) runTask(ctx context.Context, ref *threadRef, t socket.Task) err
 	}
 	if resp != nil {
 		e.onTable(ctx, ref.client.UserLogin, resp)
+		if len(resp.LSHandleFailedTask) > 0 {
+			msg := resp.LSHandleFailedTask[0].Message
+			e.log.Warn().Str("task", t.GetLabel()).Int64("sync_group", ref.syncGroup).Str("reason", msg).Msg("Messenger turned down a change")
+			return errors.New(cmp.Or(msg, "unknown reason"))
+		}
 	}
+	e.log.Debug().Str("task", t.GetLabel()).Int64("sync_group", ref.syncGroup).Msg("Messenger accepted a change")
 	return nil
 }
 
@@ -1079,7 +1105,7 @@ func (e *Engine) handleRoomMedia(w http.ResponseWriter, r *http.Request) {
 	out := make([]*Message, 0, len(evts))
 	for _, ev := range evts {
 		m := e.lm.cook(ctx, ev, nil, pc)
-		if m == nil {
+		if m == nil || m.Kind == "view_once" {
 			continue
 		}
 		if kind == "links" {

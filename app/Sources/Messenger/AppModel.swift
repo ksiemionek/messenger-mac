@@ -39,6 +39,8 @@ final class AppModel {
     var pendingJump: JumpRequest?
     /// photo shown full-window over the app (media path), nil when closed
     var viewerImage: String?
+    /// the view-once photo or video on screen
+    var viewingOnce: Message?
     var showArchived = false { didSet { if showArchived { showRequests = false; unreadOnly = false } } }
     /// message picked for "Przekaż…"; shows the forward sheet while set
     var forwarding: Message?
@@ -276,7 +278,7 @@ final class AppModel {
         guard !sessionExpired else { return }
         sessionExpired = true
         // the web view still holds the dead session cookies; without clearing them it would resubmit them
-        await LoginWebView.clearWebsiteData()
+        await LoginWebView.clearWebsiteData(keepDevice: true)
         phase = .needsLogin
     }
 
@@ -373,6 +375,8 @@ final class AppModel {
             wsConnected = true
             Task {
                 try? await refreshStatus()
+                // it may have been announced before anyone was listening
+                if status?.sessionEnded == true, phase == .ready { await sessionDidEnd(); return }
                 await reloadRooms()
                 for c in conversations.values where c.isLoaded { await c.reload() }
             }

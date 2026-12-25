@@ -10,8 +10,11 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
+
+	"go.mau.fi/mautrix-meta/pkg/connector"
 )
 
 // handleRefetch downloads a message again from Messenger and replaces its stored copy. It is meant for
@@ -51,7 +54,8 @@ func (e *Engine) handleRefetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// fetch the few messages just before (and including) this one
-	resp, err := api.FetchMessages(ctx, bridgev2.FetchMessagesParams{
+	only := connector.WithOnlyMessages(ctx, map[networkid.MessageID]bool{msg.ID: true})
+	resp, err := api.FetchMessages(only, bridgev2.FetchMessagesParams{
 		Portal:        portal,
 		Forward:       false,
 		Count:         10,
@@ -76,12 +80,7 @@ func (e *Engine) handleRefetch(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadGateway, errors.New("Messenger still can't provide this attachment"))
 				return
 			}
-			raw, err := marshalContent(&event.Content{Parsed: part.Content, Raw: part.Extra})
-			if err != nil {
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
-			if err = e.store.ReplaceEventContent(ctx, req.EventID, part.Type.Type, raw); err != nil {
+			if err = e.replaceWithPart(ctx, req.EventID, part); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}

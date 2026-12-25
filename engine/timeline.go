@@ -180,6 +180,12 @@ func previewOf(evtType string, raw json.RawMessage) string {
 	}
 	var c event.MessageEventContent
 	_ = json.Unmarshal(raw, &c)
+	if viewOnceViews(raw) > 0 {
+		if c.MsgType == event.MsgVideo {
+			return "🎥 Jednorazowy film"
+		}
+		return "📷 Jednorazowe zdjęcie"
+	}
 	switch c.MsgType {
 	case event.MsgImage:
 		if isGIF(&c, raw) {
@@ -305,6 +311,7 @@ type Message struct {
 	Kind         string         `json:"kind"`
 	Body         string         `json:"body"`
 	Media        *Media         `json:"media,omitempty"`
+	ViewOnce     *ViewOnce      `json:"view_once,omitempty"`
 	Location     string         `json:"location,omitempty"`
 	ReplyTo      *ReplyPreview  `json:"reply_to,omitempty"`
 	Reactions    []*Reaction    `json:"reactions,omitempty"`
@@ -514,6 +521,7 @@ func (lm *LocalMatrix) cook(ctx context.Context, e *StoredEvent, related []*Stor
 		} else {
 			m.Body = ""
 		}
+		lm.limitViews(ctx, m, content)
 	case event.MsgLocation:
 		m.Kind = "location"
 		m.Location = c.GeoURI

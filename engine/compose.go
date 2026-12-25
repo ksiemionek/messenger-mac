@@ -47,6 +47,9 @@ func (e *Engine) forwardContent(ctx context.Context, eventID id.EventID) (event.
 			}
 		}
 	}
+	if viewOnceViews(raw) > 0 {
+		return event.Type{}, nil, errors.New("this message can't be forwarded")
+	}
 	var content map[string]any
 	if err := json.Unmarshal(raw, &content); err != nil {
 		return event.Type{}, nil, err

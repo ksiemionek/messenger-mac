@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -24,9 +25,11 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/bridgeconfig"
 	"maunium.net/go/mautrix/bridgev2/commands"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"go.mau.fi/mautrix-meta/pkg/connector"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv"
 )
 
@@ -146,6 +149,8 @@ func newEngine(dataDir, token string, log zerolog.Logger) (*Engine, error) {
 		return nil, fmt.Errorf("parse connector config: %w", err)
 	}
 	msgconv.KeepOriginalVoiceFormat = true
+	msgconv.AdminMessageText = adminMessageText
+	msgconv.ViewOnceActionText = viewOnceActionText
 	conn.Config.CacheConnectionState = true
 	conn.Config.E2EEBackfill = true
 	conn.Config.MarketplaceSpace = false
@@ -191,14 +196,38 @@ func (e *Engine) start(ctx context.Context) error {
 	connector.TableHook = e.onTable
 	if err := e.store.Init(ctx); err == nil {
 		_ = e.store.InitThreads(ctx)
-		if e.store.KVGet(ctx, "thread_props_synced") == "" {
-			// one full sync so we learn themes/emoji/nicknames of existing chats
+		if e.store.KVGet(ctx, "thread_props_synced") != "2" {
+			// one full sync so we learn themes/emoji/nicknames/sync groups of existing chats
 			e.conn.Config.CacheConnectionState = false
 		}
 	}
-	if err := e.br.Start(ctx); err != nil {
+	// br.Start in steps, so chats can be put right before Messenger connects
+	ctx = e.br.Log.WithContext(ctx)
+	if err := e.br.StartConnectors(ctx); err != nil {
 		return err
 	}
+	if n, err := e.dropLostPortals(ctx); err != nil {
+		e.log.Err(err).Msg("Failed to look for chats without a local copy")
+	} else if n > 0 {
+		e.log.Info().Int("chats", n).Msg("Chats without a local copy will be fetched again")
+		e.conn.Config.CacheConnectionState = false
+		if err = e.resetThreadBackfill(ctx); err != nil {
+			e.log.Err(err).Msg("Failed to restart fetching of chats")
+		}
+	}
+	if n, err := e.restoreProfiles(ctx); err != nil {
+		e.log.Err(err).Msg("Failed to restore names and avatars")
+	} else if n > 0 {
+		e.log.Info().Int("people", n).Msg("Restored names and avatars")
+	}
+	if err := e.br.StartLogins(ctx); err != nil {
+		return err
+	}
+	go e.br.PostStart(ctx)
+	go func() {
+		e.repairPlaceholders(e.br.BackgroundCtx)
+		e.markViewOnce(e.br.BackgroundCtx)
+	}()
 	user, err := e.br.GetUserByMXID(ctx, meMXID)
 	if err != nil {
 		return err
@@ -206,6 +235,56 @@ func (e *Engine) start(ctx context.Context) error {
 	if user.AccessToken == "" {
 		if err = user.LoginDoublePuppet(ctx, "local"); err != nil {
 			e.log.Warn().Err(err).Msg("Failed to set up double puppet")
+		}
+	}
+	return nil
+}
+
+// dropLostPortals forgets chats the bridge believes exist here though their local copy is gone, as logging
+// out used to leave them: their messages went nowhere and the chats never showed up again. Once forgotten,
+// they are set up afresh when Messenger next lists them.
+func (e *Engine) dropLostPortals(ctx context.Context) (int, error) {
+	portals, err := e.br.GetAllPortalsWithMXID(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range portals {
+		// spaces never have a local copy (see CreateRoom)
+		if p.RoomType == database.RoomTypeSpace || strings.HasPrefix(string(p.MXID), "!space-") || e.store.RoomExists(ctx, p.MXID) {
+			continue
+		}
+		if err = e.dropPortal(ctx, p); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// dropPortal removes a chat from this computer only; nothing changes on Messenger.
+func (e *Engine) dropPortal(ctx context.Context, p *bridgev2.Portal) error {
+	roomID := p.MXID
+	if err := p.Delete(ctx); err != nil {
+		return err
+	}
+	return e.store.DeleteRoom(ctx, roomID)
+}
+
+// resetThreadBackfill makes the next connection go through the older chats again.
+func (e *Engine) resetThreadBackfill(ctx context.Context) error {
+	user, err := e.user(ctx)
+	if err != nil {
+		return err
+	}
+	for _, ul := range user.GetUserLogins() {
+		meta, ok := ul.Metadata.(*metaid.UserLoginMetadata)
+		if !ok {
+			continue
+		}
+		meta.BackfillCompleted, meta.E2EEBackfillCompleted, meta.ThreadBackfillCursor = false, false, ""
+		if err = ul.Save(ctx); err != nil {
+			return err
 		}
 	}
 	return nil

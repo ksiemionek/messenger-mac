@@ -203,6 +203,9 @@ struct MainView: View {
                 .transition(.opacity)
             }
         }
+        .overlay {
+            if let msg = app.viewingOnce { ViewOnceViewer(msg: msg) { app.viewingOnce = nil } }
+        }
         .animation(.easeOut(duration: 0.2), value: app.viewerImage)
     }
 }

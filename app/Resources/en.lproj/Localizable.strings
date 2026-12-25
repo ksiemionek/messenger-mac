@@ -396,3 +396,13 @@
 "Zobacz wszystkie" = "See all";
 "Przypięto wiadomość." = "Pinned a message.";
 "Odpięto wiadomość." = "Unpinned a message.";
+"Zmień nick" = "Change nickname";
+"Jednorazowe" = "View once";
+"Jednorazowe zdjęcie" = "View-once photo";
+"Jednorazowy film" = "View-once video";
+"📷 Jednorazowe zdjęcie" = "📷 View-once photo";
+"🎥 Jednorazowy film" = "🎥 View-once video";
+"Obejrzano" = "Viewed";
+"Możesz obejrzeć jeszcze raz" = "You can view it once more";
+"Kliknij, aby obejrzeć" = "Click to view";
+"To zdjęcie zostało już obejrzane." = "This photo has already been viewed.";

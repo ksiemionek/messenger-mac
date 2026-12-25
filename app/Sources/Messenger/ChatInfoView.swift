@@ -354,6 +354,7 @@ struct ChatInfoView: View {
             }
             Spacer()
             Menu {
+                if !left { Button("Zmień nick") { page = .nicknames } }
                 if m.isMe {
                     if !left { Button("Opuść czat", role: .destructive) { app.leaveChat(room) } }
                 } else {

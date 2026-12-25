@@ -102,6 +102,7 @@ struct Message: Codable, Identifiable, Hashable {
     var kind: String
     var body: String
     var media: MediaInfo?
+    var viewOnce: ViewOnceInfo?
     var location: String?
     var replyTo: ReplyPreview?
     var reactions: [Reaction]?

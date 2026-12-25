@@ -319,6 +319,9 @@ struct MessageRow: View, Equatable {
                 .overlay(bubbleShape.stroke(Color.secondary.opacity(0.4), lineWidth: 1))
         } else if msg.kind == "notice" && msg.body.hasPrefix("Failed to transfer") {
             FailedMediaView(msg: msg, conv: conv, shape: bubbleShape, textScale: textScale)
+        } else if msg.kind == "view_once", let once = msg.viewOnce {
+            ViewOnceTile(msg: msg, info: once, shape: bubbleShape, textScale: textScale,
+                         fill: theme.incomingFill(scheme), text: theme.incomingTextColor)
         } else if msg.isOnlyEmoji {
             // smaller the more there are, like the phone
             let n = msg.body.filter { !$0.isWhitespace }.count
@@ -326,6 +329,9 @@ struct MessageRow: View, Equatable {
         } else {
             BubbleStack(trailing: msg.fromMe) {
                 if let media = msg.media { mediaView(media) }
+                if msg.viewOnce != nil {
+                    Label("Jednorazowe", systemImage: "1.circle").font(.caption2).foregroundStyle(.secondary)
+                }
                 if msg.kind == "location" { locationView }
                 if !msg.body.isEmpty || msg.kind == "text" { textBubble }
                 if let link = msg.links?.first, !link.url.isEmpty { linkCard(link).stretchInBubble() }
@@ -652,7 +658,7 @@ struct MessageRow: View, Equatable {
                 }
             }
             Button("Odpowiedz") { conv.editing = nil; conv.replyTo = msg }
-            if msg.status != "sending" && msg.status != "failed" && msg.kind != "location" {
+            if msg.status != "sending" && msg.status != "failed" && msg.kind != "location" && msg.viewOnce == nil {
                 Button("Przekaż…") { conv.app.forwarding = msg }
             }
             if msg.status != "sending" && msg.status != "failed" && msg.kind != "notice" {
@@ -662,7 +668,7 @@ struct MessageRow: View, Equatable {
                     Button("Przypnij") { conv.setPinned(msg, true) }
                 }
             }
-            if !msg.body.isEmpty {
+            if !msg.body.isEmpty && msg.kind != "view_once" {
                 Button("Kopiuj") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(MessageTextView.selection(in: msg.body) ?? msg.body, forType: .string)

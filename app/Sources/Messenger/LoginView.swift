@@ -7,11 +7,17 @@ struct LoginWebView: NSViewRepresentable {
     let userAgent: String
     let onCookies: ([String: String]) -> Void
 
-    static func clearWebsiteData() async {
+    /// `keepDevice` keeps the cookies Facebook knows this browser by (as a browser does when its session
+    /// ends), so signing in again isn't yet another new device in the account.
+    static func clearWebsiteData(keepDevice: Bool = false) async {
         let store = WKWebsiteDataStore.default()
+        let kept = keepDevice
+            ? await store.httpCookieStore.allCookies().filter { $0.domain.hasSuffix("facebook.com") && ["datr", "sb"].contains($0.name) }
+            : []
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let records = await store.dataRecords(ofTypes: types)
         await store.removeData(ofTypes: types, for: records)
+        for c in kept { await store.httpCookieStore.setCookie(c) }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(onCookies: onCookies) }

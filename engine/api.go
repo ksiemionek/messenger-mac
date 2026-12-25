@@ -49,6 +49,8 @@ func (e *Engine) router() http.Handler {
 	h("GET /api/rooms/{room}/messages", e.handleMessages)
 	h("GET /api/rooms/{room}/members", e.handleMembers)
 	h("GET /api/messages/{event}", e.handleMessage)
+	h("GET /api/messages/{event}/view_once", e.handleViewOnce)
+	h("POST /api/messages/{event}/viewed", e.handleViewed)
 	h("POST /api/rooms/{room}/send", e.handleSend)
 	h("POST /api/rooms/{room}/upload", e.handleUpload)
 	h("POST /api/rooms/{room}/react", e.handleReact)
@@ -226,9 +228,21 @@ func (e *Engine) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if ul := e.login(ctx); ul != nil {
 		ul.Logout(ctx)
 	}
-	for _, t := range []string{"lm_event", "lm_room", "lm_member", "lm_receipt", "lm_profile"} {
+	// the bridge has to forget the chats too, or after the next login it takes them for already set up
+	if portals, err := e.br.GetAllPortalsWithMXID(ctx); err != nil {
+		e.log.Err(err).Msg("Failed to list chats to forget")
+	} else {
+		for _, p := range portals {
+			if err = e.dropPortal(ctx, p); err != nil {
+				e.log.Err(err).Msg("Failed to forget a chat")
+			}
+		}
+	}
+	for _, t := range []string{"lm_event", "lm_room", "lm_member", "lm_receipt", "lm_power"} {
 		_, _ = e.store.db.Exec(ctx, "DELETE FROM "+t)
 	}
+	// other people's names and avatars stay: the bridge remembers having sent them and wouldn't again
+	_, _ = e.store.db.Exec(ctx, "DELETE FROM lm_profile WHERE user_id=$1", meMXID)
 	e.lm.hub.Emit("logged_out", nil)
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
@@ -453,6 +467,10 @@ func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if voice {
 		// recorded by the app as AAC in an .m4a, which Messenger takes as a voice clip as is
 		mimeType = "audio/mp4"
+	} else if strings.HasPrefix(mimeType, "audio/") {
+		if data, name, mimeType = sendableAudio(r.Context(), data, name, mimeType); mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
 	}
 	uri, err := e.lm.saveMedia(r.Context(), data, name, mimeType)
 	if err != nil {
@@ -485,6 +503,9 @@ func (e *Engine) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(mimeType, "audio/"):
 		msg.MsgType = event.MsgAudio
+		if !voice {
+			msg.Info.Duration = audioDurationMS(r.Context(), data, name)
+		}
 	default:
 		msg.MsgType = event.MsgFile
 	}

@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS lm_profile (
 	displayname TEXT NOT NULL DEFAULT '',
 	avatar      TEXT NOT NULL DEFAULT ''
 );
+-- how many times view-once photos were opened
+CREATE TABLE IF NOT EXISTS lm_viewed (
+	message_id TEXT PRIMARY KEY,
+	views      INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS lm_event (
 	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
 	event_id   TEXT NOT NULL UNIQUE,
